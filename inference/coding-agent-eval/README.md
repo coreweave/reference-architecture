@@ -31,6 +31,7 @@ flowchart LR
 | `coding_eval/workspace.py` | Per-attempt throwaway checkout and the tools the agent can call |
 | `coding_eval/grading.py` | Judge plus tool-call and efficiency scorers |
 | `coding_eval/evaluate.py` | Weave evaluations, leaderboard, and the "cheapest first, escalate on failure" simulation |
+| `model-selection-aria-prompt.md` | Prompt for an agent to run a full model selection study end to end, within approved limits |
 
 ## Prerequisites
 
