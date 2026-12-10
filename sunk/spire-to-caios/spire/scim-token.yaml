@@ -1,0 +1,18 @@
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: scim-read
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: vault
+  target:
+    name: scim-token
+    creationPolicy: Orphan
+    template:
+      type: Opaque
+      mergePolicy: Merge
+  dataFrom:
+    - extract:
+        key: spire

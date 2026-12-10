@@ -1,0 +1,122 @@
+slurmConfig:
+  TaskProlog: /opt/cw-identity/bin/task-prolog
+
+login:
+  volumes:
+    - name: spire-agent-socket
+      csi:
+        driver: csi.spiffe.io
+        readOnly: true
+    - name: cw-identity-bin
+      emptyDir: {}
+    - name: cw-identity-conf
+      configMap:
+        name: cw-identity-conf
+        defaultMode: 0444
+  volumeMounts:
+    - name: spire-agent-socket
+      mountPath: /run/spire/sockets
+      readOnly: true
+    - name: cw-identity-bin
+      mountPath: /opt/cw-identity/bin
+      readOnly: true
+    - name: cw-identity-conf
+      mountPath: /opt/cw-identity/conf
+      readOnly: true
+  containers:
+    - name: spiffe-helper-dist
+      image: spiffe-helper-dist:latest
+      volumeMounts:
+        - name: cw-identity-bin
+          mountPath: /shared
+  s6:
+    cw-identity-install: # Sets up the aws_config for users
+      type: oneshot
+      timeoutUp: 60000 # 1m
+      script: |
+        #!/usr/bin/env bash
+        set -u
+
+        profile_file=/etc/profile.d/cw-identity.sh
+        profile_body='# cluster defaults only when the user has none of their own; theirs always wins
+        if [ -z "${AWS_CONFIG_FILE:-}" ] && [ ! -f "$HOME/.aws/config" ] && \
+           [ ! -f "$HOME/.aws/credentials" ] && [ -r /opt/cw-identity/conf/aws-config ] && \
+           [ -x /opt/cw-identity/bin/cwic ]; then
+            export AWS_CONFIG_FILE=/opt/cw-identity/conf/aws-config
+        fi'
+
+        install_profile() {
+          [[ -f $profile_file && $(cat "$profile_file") == "$profile_body" ]] && return 0
+          local tmp
+          mkdir -p "${profile_file%/*}" || return 1
+          tmp=$(mktemp /etc/.cw-profile.XXXXXX) || return 1
+          printf '%s\n' "$profile_body" > "$tmp" || { rm -f "$tmp"; return 1; }
+          chmod 644 "$tmp" && mv -f "$tmp" "$profile_file" && return 0
+          rm -f "$tmp"
+          return 1
+        }
+
+        install_profile || echo "cw-identity-install: profile.d install failed; live file left untouched, interactive shells get no AWS_CONFIG_FILE, Slurm tasks unaffected" >&2
+        ln -sf /opt/cw-identity/bin/cwic /usr/local/bin/cwic
+        exit 0
+
+compute:
+  s6:
+    cw-identity-enroot-mounts: # Sets up the aws config for enroot jobs
+      type: oneshot
+      timeoutUp: 60000
+      script: |
+        #!/usr/bin/env bash
+        # Binds the identity dirs into enroot containers
+        set -u
+        f=/etc/enroot/mounts.d/99-cw-identity.fstab
+        mkdir -p "${f%/*}"
+        printf '%s\n' \
+          '/opt/cw-identity /opt/cw-identity none x-create=dir,rbind,ro,nosuid,nodev 0 0' \
+          '/run/spire/sockets /run/spire/sockets none x-create=dir,rbind,ro,nosuid,nodev 0 0' \
+          > "$f.tmp" && mv -f "$f.tmp" "$f" \
+          || echo "cw-identity-enroot-mounts: fstab install failed; /opt/cw-identity and the agent socket will not be visible inside enroot" >&2
+        exit 0
+    cw-identity-path: # replaces cwic with our branched cwic
+      type: oneshot
+      timeoutUp: 60000
+      script: |
+        #!/usr/bin/env bash
+        set -u
+        ln -sf /opt/cw-identity/bin/cwic /usr/local/bin/cwic
+        exit 0
+  volumeMounts:
+    - name: spire-agent-socket
+      mountPath: /run/spire/sockets
+      readOnly: true
+    - name: cw-identity-bin
+      mountPath: /opt/cw-identity/bin
+      readOnly: true
+    - name: cw-identity-conf
+      mountPath: /opt/cw-identity/conf
+      readOnly: true
+  volumes:
+    - name: spire-agent-socket
+      csi:
+        driver: csi.spiffe.io
+        readOnly: true
+    - name: cw-identity-bin
+      emptyDir: {}
+    - name: cw-identity-conf
+      configMap:
+        name: cw-identity-conf
+        defaultMode: 0444
+  nodes:
+    h200:
+      enabled: true
+      replicas: 10
+      definitions:
+        - spire
+    spire:
+      enabled: false
+      containers:
+        - name: spiffe-helper-dist
+          image: spiffe-helper-dist:latest
+          volumeMounts:
+            - name: cw-identity-bin
+              mountPath: /shared

@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: spire-server
+spec:
+  template:
+    spec:
+      containers:
+        - name: sunk-sync
+          image: sunk-sync:v0.1.2
+          args:
+            - sync
+            - --socket=/tmp/spire-server/private/api.sock
+            - --partition=${ORG_ID}/${WORKLOAD_NAME}
+            - --trust-domain=coreweave.com
+            - --scim-base-url=https://api.coreweave.com/scim/${ORG_ID}
+            - --scim-groups=slurm-users,slurm-sudo
+            - --workload-namespace=tenant-slurm
+          env:
+            - name: SCIM_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: scim-token
+                  key: SCIM_TOKEN
+          volumeMounts:
+            - name: spire-server-socket
+              mountPath: /tmp/spire-server/private

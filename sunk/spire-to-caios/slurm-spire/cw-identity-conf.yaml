@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cw-identity-conf
+data:
+  aws-config: |
+    [default]
+    region = ${CAIOS_BUCKET_REGION}
+    services = cw
+    credential_process = /opt/cw-identity/bin/cwic auth accesskey oidc --api-url https://api.coreweave.com --org-id ${ORG_ID} -- /opt/cw-identity/bin/cwic auth sunk
+    request_checksum_calculation = when_required
+    response_checksum_validation = when_required
+    s3 =
+        addressing_style = virtual
+
+    [services cw]
+    s3 =
+        endpoint_url = http://cwlota.com

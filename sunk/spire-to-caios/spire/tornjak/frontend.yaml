@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tornjak-frontend
+  labels:
+    app: tornjak-frontend
+spec:
+  selector:
+    matchLabels:
+      app: tornjak-frontend
+  template:
+    metadata:
+      labels:
+        app: tornjak-frontend
+    spec:
+      containers:
+        - name: tornjak-frontend
+          image: ghcr.io/spiffe/tornjak-frontend:v2.2.0
+          env:
+            - name: REACT_APP_API_SERVER_URI
+              value: https://tornjak.${ORG_ID}-${CLUSTER_NAME}.coreweave.app/backend
+          ports:
+            - name: http
+              containerPort: 3000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tornjak-frontend
+spec:
+  selector:
+    app: tornjak-frontend
+  ports:
+    - name: tornjak-frontend
+      port: 80
+      targetPort: http

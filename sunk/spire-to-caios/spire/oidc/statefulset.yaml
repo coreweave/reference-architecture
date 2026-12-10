@@ -1,0 +1,39 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: spire-server
+spec:
+  template:
+    spec:
+      shareProcessNamespace: true
+      containers:
+        - name: spire-server
+          volumeMounts:
+            - name: spire-server-socket
+              mountPath: /tmp/spire-server/private
+              readOnly: false
+        - name: spire-oidc
+          image: ghcr.io/spiffe/oidc-discovery-provider:1.15.3
+          args:
+            - -config
+            - /run/spire/oidc/config/oidc-discovery-provider.conf
+          ports:
+            # OIDC discovery provider listens on 8082 (insecure_addr; see oidc-discovery-provider.conf)
+            - containerPort: 8082
+              name: spire-oidc-port
+          volumeMounts:
+            - name: spire-server-socket
+              mountPath: /tmp/spire-server/private
+              readOnly: true
+            - name: spire-oidc-config
+              mountPath: /run/spire/oidc/config/
+              readOnly: true
+            - name: spire-data
+              mountPath: /run/spire/data
+              readOnly: false
+      volumes:
+        - name: spire-oidc-config
+          configMap:
+            name: oidc-discovery-provider
+        - name: spire-server-socket
+          emptyDir: {}

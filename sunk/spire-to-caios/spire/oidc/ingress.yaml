@@ -1,0 +1,54 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: spire-oidc
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure,oidc-public
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: spire-oidc.${ORG_ID}-${CLUSTER_NAME}.coreweave.app
+      http:
+        paths:
+          - path: /.well-known/openid-configuration
+            pathType: Exact
+            backend:
+              service:
+                name: spire-oidc
+                port:
+                  number: 8082
+          - path: /keys
+            pathType: Exact
+            backend:
+              service:
+                name: spire-oidc
+                port:
+                  number: 8082
+  tls:
+    - hosts:
+        - spire-oidc.${ORG_ID}-${CLUSTER_NAME}.coreweave.app
+      secretName: spire-oidc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: spire-oidc-public
+  namespace: traefik
+  annotations:
+    service.beta.kubernetes.io/external-hostname: "spire-oidc"
+    service.beta.kubernetes.io/coreweave-load-balancer-type: "public"
+  labels:
+    service.beta.kubernetes.io/coreweave-load-balancer-type: "public"
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: traefik
+    app.kubernetes.io/instance: traefik-traefik
+  ports:
+    - name: https
+      port: 443
+      targetPort: oidc-public
+      protocol: TCP

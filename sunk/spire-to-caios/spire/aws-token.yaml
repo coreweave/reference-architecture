@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: spire-server
+  namespace: spire
+spec:
+  template:
+    spec:
+      containers:
+        - name: spire-server
+          env:
+            - name: AWS_ROLE_ARN
+              value: "arn:aws:iam::${AWS_ACCOUNT_ID}:role/sunk-spire-server"
+            - name: AWS_WEB_IDENTITY_TOKEN_FILE
+              value: /var/run/secrets/tokens/aws/token
+          volumeMounts:
+            - name: aws-token
+              mountPath: /var/run/secrets/tokens/aws
+              readOnly: true
+      volumes:
+        - name: aws-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: sts.amazonaws.com
+                  expirationSeconds: 3600
+                  path: token

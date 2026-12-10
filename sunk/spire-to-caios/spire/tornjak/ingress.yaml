@@ -1,0 +1,44 @@
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: tornjak-api
+spec:
+  stripPrefix:
+    prefixes:
+      - /backend
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: tornjak
+spec:
+  secretName: tornjak-tls
+  dnsNames:
+    - tornjak.spire-oidc.${ORG_ID}-${CLUSTER_NAME}.coreweave.app
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt-prod
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: tornjak
+spec:
+  ingressClassName: traefik
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`tornjak.${ORG_ID}-${CLUSTER_NAME}.coreweave.app`) && (Path(`/backend`) || PathPrefix(`/backend/`))
+      kind: Rule
+      middlewares:
+        - name: tornjak-api
+      services:
+        - name: tornjak-backend-http
+          port: 10000
+    - match: Host(`tornjak.${ORG_ID}-${CLUSTER_NAME}.coreweave.app`)
+      kind: Rule
+      services:
+        - name: tornjak-frontend
+          port: 80
+  tls:
+    secretName: tornjak-tls
