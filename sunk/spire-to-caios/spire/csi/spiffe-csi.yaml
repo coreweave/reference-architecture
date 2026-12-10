@@ -1,0 +1,113 @@
+# spiffe/spiffe-csi v0.2.13 example manifest, adapted: socket dir, pinned images, and sunk tolerations
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: spiffe-csi-driver
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: spiffe-csi-driver
+  labels:
+    app: spiffe-csi-driver
+spec:
+  selector:
+    matchLabels:
+      app: spiffe-csi-driver
+  template:
+    metadata:
+      labels:
+        app: spiffe-csi-driver
+    spec:
+      serviceAccountName: spiffe-csi-driver
+      tolerations:
+        - key: sunk.coreweave.com/nodes
+          operator: Exists
+        - key: sunk.coreweave.com/lock
+          operator: Exists
+          effect: NoExecute
+        - key: sunk.coreweave.com/compute
+          operator: Exists
+          effect: NoSchedule
+        - key: sunk.coreweave.com/control-plane
+          operator: Exists
+        - key: is_cpu_compute
+          operator: Exists
+        - key: is_gpu
+          operator: Exists
+        - key: node.coreweave.cloud/reserved
+          operator: Exists
+      containers:
+        - name: spiffe-csi-driver
+          image: ghcr.io/spiffe/spiffe-csi-driver:0.2.13
+          imagePullPolicy: IfNotPresent
+          args:
+            [
+              "-workload-api-socket-dir",
+              "/spire-agent-socket",
+              "-csi-socket-path",
+              "/spiffe-csi/csi.sock",
+            ]
+          env:
+            - name: MY_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          volumeMounts:
+            - mountPath: /spire-agent-socket
+              name: spire-agent-socket-dir
+              readOnly: true
+            - mountPath: /spiffe-csi
+              name: spiffe-csi-socket-dir
+            - mountPath: /var/lib/kubelet/pods
+              mountPropagation: Bidirectional
+              name: mountpoint-dir
+          securityContext:
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - all
+            privileged: true
+        - name: node-driver-registrar
+          image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.10.0
+          imagePullPolicy: IfNotPresent
+          args:
+            [
+              "-csi-address",
+              "/spiffe-csi/csi.sock",
+              "-kubelet-registration-path",
+              "/var/lib/kubelet/plugins/csi.spiffe.io/csi.sock",
+            ]
+          volumeMounts:
+            - mountPath: /spiffe-csi
+              name: spiffe-csi-socket-dir
+            - name: kubelet-plugin-registration-dir
+              mountPath: /registration
+      volumes:
+        - name: spire-agent-socket-dir
+          hostPath:
+            path: /run/spire/sockets
+            type: DirectoryOrCreate
+        - name: spiffe-csi-socket-dir
+          hostPath:
+            path: /var/lib/kubelet/plugins/csi.spiffe.io
+            type: DirectoryOrCreate
+        - name: mountpoint-dir
+          hostPath:
+            path: /var/lib/kubelet/pods
+            type: Directory
+        - name: kubelet-plugin-registration-dir
+          hostPath:
+            path: /var/lib/kubelet/plugins_registry
+            type: Directory
+---
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: "csi.spiffe.io"
+spec:
+  attachRequired: false
+  podInfoOnMount: true
+  fsGroupPolicy: None
+  volumeLifecycleModes:
+    - Ephemeral

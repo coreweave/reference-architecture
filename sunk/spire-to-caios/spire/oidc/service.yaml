@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: spire-oidc
+spec:
+  selector:
+    app: spire-server
+  ports:
+    - name: oidc-http
+      port: 8082
+      targetPort: 8082
+      protocol: TCP

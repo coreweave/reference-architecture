@@ -1,0 +1,34 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: spire-server
+spec:
+  template:
+    spec:
+      containers:
+        - name: tornjak-backend
+          image: ghcr.io/spiffe/tornjak-backend:v2.2.0
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+          args:
+            - --spire-config
+            - /run/spire/config/server.conf
+            - --tornjak-config
+            - /run/spire/tornjak-config/server.conf
+          volumeMounts:
+            - name: spire-config
+              mountPath: /run/spire/config
+              readOnly: true
+            - name: tornjak-config
+              mountPath: /run/spire/tornjak-config
+              readOnly: true
+            - name: spire-data
+              mountPath: /run/spire/data
+              readOnly: false
+            - name: spire-server-socket
+              mountPath: /tmp/spire-server/private
+      volumes:
+        - name: tornjak-config
+          configMap:
+            name: tornjak-agent

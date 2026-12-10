@@ -1,0 +1,134 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - https://github.com/spiffe/spire-tutorials/k8s/quickstart?ref=c345f877d5b6a489877357057aaf9a6ed751cebc
+  - csi/spiffe-csi.yaml
+  - node-alias.yaml
+  - scim-token.yaml
+
+configMapGenerator:
+  - name: spire-agent
+    namespace: spire
+    behavior: replace
+    files:
+      - agent.conf=spire-agent.conf
+    options:
+      disableNameSuffixHash: true
+  - name: spire-server
+    namespace: spire
+    behavior: replace
+    files:
+      - server.conf=spire-server.conf
+    options:
+      disableNameSuffixHash: true
+
+images:
+  - name: ghcr.io/spiffe/spire-server
+    newTag: 1.15.3
+  - name: ghcr.io/spiffe/spire-agent
+    newTag: 1.16.0@sha256:ab3a8ce70435374cc5d84c81eabf0278dc046ddbc0a736d59694ba9e5975b1b6
+
+patches:
+  # AWS web-identity creds so the server's aws_kms KeyManager can authenticate
+  - path: aws-token.yaml
+    target:
+      group: apps
+      version: v1
+      kind: StatefulSet
+      name: spire-server
+      namespace: spire
+
+  - target:
+      group: apps
+      version: v1
+      kind: DaemonSet
+      name: spire-agent
+      namespace: spire
+    patch: |-
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: spire-agent
+        namespace: spire
+      spec:
+        template:
+          spec:
+            tolerations:
+              - key: sunk.coreweave.com/nodes
+                operator: Exists
+              - key: sunk.coreweave.com/lock
+                operator: Exists
+                effect: NoExecute
+              - key: sunk.coreweave.com/compute
+                operator: Exists
+                effect: NoSchedule
+              - key: sunk.coreweave.com/control-plane
+                operator: Exists
+              - key: is_cpu_compute
+                operator: Exists
+              - key: is_gpu
+                operator: Exists
+              - key: node.coreweave.cloud/reserved
+                operator: Exists
+            initContainers:
+              - $patch: delete
+                name: init
+            containers:
+              - name: spire-agent
+                livenessProbe:
+                  httpGet:
+                    path: /live
+                    port: 9982
+                readinessProbe:
+                  httpGet:
+                    path: /ready
+                    port: 9982
+
+  # Keep the server service cluster-internal (upstream is NodePort)
+  - target:
+      version: v1
+      kind: Service
+      name: spire-server
+      namespace: spire
+    patch: |-
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: spire-server
+        namespace: spire
+      spec:
+        type: ClusterIP
+
+  # Use the shared-vast storage class for the server datastore
+  - target:
+      group: apps
+      version: v1
+      kind: StatefulSet
+      name: spire-server
+      namespace: spire
+    patch: |-
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: spire-server
+        namespace: spire
+      spec:
+        volumeClaimTemplates:
+          - apiVersion: v1
+            kind: PersistentVolumeClaim
+            metadata:
+              name: spire-data
+              namespace: spire
+            spec:
+              accessModes:
+                - ReadWriteOnce
+              storageClassName: shared-vast
+              resources:
+                requests:
+                  storage: 1Gi
+
+components:
+  - oidc/
+  - tornjak/
+  - sunk-sync/

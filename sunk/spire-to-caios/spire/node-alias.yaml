@@ -1,0 +1,70 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: spire-node-alias
+  namespace: spire
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spire-node-alias
+  namespace: spire
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+    resourceNames: ["spire-server-0"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+    resourceNames: ["spire-server-0"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: spire-node-alias
+  namespace: spire
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: spire-node-alias
+subjects:
+  - kind: ServiceAccount
+    name: spire-node-alias
+    namespace: spire
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: spire-node-alias
+  namespace: spire
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 30
+  template:
+    metadata:
+      labels:
+        app: spire-node-alias
+    spec:
+      serviceAccountName: spire-node-alias
+      restartPolicy: OnFailure
+      containers:
+        - name: register
+          image: docker.io/alpine/k8s:1.37.1
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              SS="kubectl -n spire exec spire-server-0 -c spire-server -- /opt/spire/bin/spire-server"
+
+              if $SS entry show -spiffeID spiffe://coreweave.com/${ORG_ID}/${SUNK_NAMESPACE} | grep -q 'Entry ID'; then
+                echo "node alias entry already present"
+                exit 0
+              fi
+              $SS entry create -node \
+                -spiffeID spiffe://coreweave.com/${ORG_ID}/${SUNK_NAMESPACE} \
+                -selector k8s_psat:cluster:${CLUSTER_NAME} \
+                -selector k8s_psat:agent_ns:spire \
+                -selector k8s_psat:agent_sa:spire-agent
