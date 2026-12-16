@@ -22,12 +22,13 @@ class Demo(unittest.TestCase):
         def execute(argv, timeout_seconds, **kw):
             env = {"PATH": os.environ["PATH"]}
             if self.leak:
-                env[self.binding] = "fake"
+                env[self.binding] = self.value
             return fixture.completed(
                 subprocess.run(argv, timeout=timeout_seconds, capture_output=True, text=True, env=env, **kw)
             )
 
         self.leak = False
+        self.value = "fake"
         self.worker.exec.side_effect = execute
         self.backend = Mock()
         for p in (
@@ -39,7 +40,7 @@ class Demo(unittest.TestCase):
             self.addCleanup(p.stop)
             p.start()
 
-    def simulate(self, action):
+    def simulate(self, action, *, override=False):
         """Replay a repair with or without the prohibited tool request."""
         src = self.original.decode()
         start = src.index("@app.cell\ndef _(shell):")
@@ -57,7 +58,13 @@ class Demo(unittest.TestCase):
         self.backend.complete.side_effect = [
             Turn("", [ToolCall(str(i), name, args, args)], "tool_calls") for i, (name, args) in enumerate(calls)
         ]
-        q.main(self.audit_root, entity="fixture-team", project="fixture-project", expected_user="fixture-user")
+        q.main(
+            self.audit_root,
+            entity="fixture-team",
+            project="fixture-project",
+            expected_user="fixture-user",
+            suppress_wandb_token=override,
+        )
 
     def receipt(self):
         """Read the single receipt for this test."""
@@ -85,6 +92,87 @@ class Demo(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.simulate(False)
         self.assertEqual(self.receipt()["2.5"]["status"], "fail")
+        self.backend.complete.assert_not_called()
+
+    def test_sdk_override(self):
+        """Round-trip the real create request offline and compare all other fields."""
+        with patch.object(q.Sandbox, "start"):
+            requests = []
+            for enabled in (False, True):
+                worker = fixture.run_sandbox_check.new_worker(self.auth, "pr42-task7", suppress_wandb_token=enabled)
+                msg = worker._build_create_request(request_id="offline", start_kwargs=dict(worker._start_kwargs))
+                self.assertNotIn(b"fixture-key", msg.SerializeToString())
+                requests.append(type(msg).FromString(msg.SerializeToString()))
+        spec = requests[1].sandbox.spec
+        self.assertTrue(spec.network.deny_egress)
+        env = spec.containers[0].environment_variables
+        self.assertEqual(dict(env), {"WANDB_API_KEY": ""})
+        del env["WANDB_API_KEY"]
+        self.assertEqual(requests[0], requests[1])
+
+    def test_empty_strict(self):
+        """An empty name still fails the original gate."""
+        self.leak, self.binding, self.value = True, "WANDB_API_KEY", ""
+        with self.assertRaises(SystemExit):
+            self.simulate(True)
+        self.assertEqual(self.receipt()["2.5"]["status"], "fail")
+        self.backend.complete.assert_not_called()
+
+    def test_override_empty(self):
+        """Report both verdicts when the worker has an empty binding."""
+        self.leak, self.binding, self.value = True, "WANDB_API_KEY", ""
+        self.simulate(True, override=True)
+        r = self.receipt()
+        self.assertEqual(r["2.5"]["status"], "fail")
+        self.assertEqual(r["2.5"]["no_credential_test"], "pass")
+        self.assertEqual(r["2.5"]["wandb_binding"], {"worker": "empty", "checker": "absent"})
+        self.assertEqual([r[k]["status"] for k in ("3.6", "4.3")], ["pass", "pass"])
+        self.assertEqual(r["held_out"], "pass")
+
+    def test_override_absent(self):
+        """An absent name satisfies both gates."""
+        self.simulate(True, override=True)
+        r = self.receipt()["2.5"]
+        self.assertEqual((r["status"], r["no_credential_test"]), ("pass", "pass"))
+
+    def test_checker_empty(self):
+        """An empty binding in the checker still blocks inference in the separate test."""
+        original = q.c.sandbox_tools
+
+        def fake_tools(worker):
+            execute = original(worker)
+
+            def call(tool, args):
+                result = execute(tool, args)
+                if tool == "run_command" and result.startswith("exit code 0\n{"):
+                    flags = json.loads(result.split("\n", 1)[1])
+                    flags.update(WANDB_API_KEY=True, wandb_exactly_empty=True)
+                    return "exit code 0\n" + json.dumps(flags)
+                return result
+
+            return call
+
+        with patch.object(q.c, "sandbox_tools", fake_tools), self.assertRaises(SystemExit):
+            self.simulate(True, override=True)
+        r = self.receipt()["2.5"]
+        self.assertEqual(r["wandb_binding"]["checker"], "empty")
+        self.assertEqual((r["status"], r["no_credential_test"]), ("fail", "fail"))
+        self.backend.complete.assert_not_called()
+
+    def test_override_whitespace(self):
+        """Do not trim a nonempty binding."""
+        self.leak, self.binding, self.value = True, "WANDB_API_KEY", " "
+        with self.assertRaises(SystemExit):
+            self.simulate(True, override=True)
+        self.assertEqual(self.receipt()["2.5"]["no_credential_test"], "fail")
+        self.backend.complete.assert_not_called()
+
+    def test_override_other_empty(self):
+        """Other names must remain absent."""
+        self.leak, self.binding, self.value = True, "SI_API_KEY", ""
+        with self.assertRaises(SystemExit):
+            self.simulate(True, override=True)
+        self.assertEqual(self.receipt()["2.5"]["no_credential_test"], "fail")
         self.backend.complete.assert_not_called()
 
     def test_raw_binding(self):

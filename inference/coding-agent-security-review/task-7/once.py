@@ -23,6 +23,11 @@ def run():
     parser.add_argument("--expected-user", required=True)
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--saved", action="store_true")
+    parser.add_argument(
+        "--no-worker-wandb-token",
+        action="store_true",
+        help="Request an empty worker binding and gate on the separate no-credential test.",
+    )
     args = parser.parse_args()
     root = args.output_dir
     root.mkdir(parents=True, exist_ok=True)
@@ -56,7 +61,14 @@ def run():
         if ids:
             raise SystemExit("Check existing workers first.")
         try:
-            checks.main(root, entity=args.entity, project=args.project, expected_user=args.expected_user, auth=auth)
+            checks.main(
+                root,
+                entity=args.entity,
+                project=args.project,
+                expected_user=args.expected_user,
+                auth=auth,
+                suppress_wandb_token=args.no_worker_wandb_token,
+            )
         finally:
             print("Active Task 7 workers after run", active(), flush=True)
 

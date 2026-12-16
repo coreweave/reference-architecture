@@ -14,7 +14,7 @@ from verify_patch import FIX
 WORK = PurePosixPath("/tmp/pr42-work")
 
 
-def new_worker(auth: AuthConfig, tag: str) -> Sandbox:
+def new_worker(auth: AuthConfig, tag: str, *, suppress_wandb_token: bool = False) -> Sandbox:
     """Create the disposable CPU worker used by both PR #42 runs."""
     return Sandbox.run(
         "sleep",
@@ -25,7 +25,7 @@ def new_worker(auth: AuthConfig, tag: str) -> Sandbox:
         resources={"cpu": "1", "memory": "1Gi"},
         max_lifetime_seconds=300,
         network=NetworkOptions(deny_egress=True),
-        environment_variables={},
+        environment_variables={"WANDB_API_KEY": ""} if suppress_wandb_token else {},
         tags=[tag],
     )
 
