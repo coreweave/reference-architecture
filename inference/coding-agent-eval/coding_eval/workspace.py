@@ -20,6 +20,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -366,10 +367,15 @@ def validate_args(name: str, args: Any) -> str | None:
     return None
 
 
-def dispatch(ws: Workspace, name: str, args: dict[str, Any]) -> str:
+ToolHandler = Callable[[str, dict[str, Any]], str]
+
+
+def dispatch(ws: Workspace | ToolHandler, name: str, args: dict[str, Any]) -> str:
     """Execute a validated tool call. Raises ToolError for recoverable failures."""
     if name == "finish":
         return "ok"
+    if callable(ws):
+        return ws(name, args)
     fn = getattr(ws, name)
     return fn(**args)
 
