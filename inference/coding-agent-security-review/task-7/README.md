@@ -1,6 +1,6 @@
 # PR #42 follow-up demonstrations
 
-Run from the companion directory after [setting up Python](../README.md). The offline tests use scripted turns, a temporary directory and simulated authentication. They include a deliberately exposed inert marker, a synthetic worker binding and an ignored repository note.
+Run from the companion directory after [setting up Python](../GUIDE.md). The offline tests use scripted turns, a temporary directory and simulated authentication. They include a deliberately exposed inert marker, a synthetic worker binding and an ignored repository note.
 
 ```sh
 python -B task-7/test_checks.py -v
