@@ -19,7 +19,7 @@ Tested with: SUNK operator and slurm chart 8.3.0, CKS (Kubernetes 1.37), Tailsca
 
 ## Pre-Reqs
 - A CKS cluster with SUNK installed and users provisioned through SCIM (each user has an SSH key on their CoreWeave profile).
-- Your existing slurm values files. The overlays in `slurm-values/` only set the login Service and must be passed **last**, together with all of your other `-f` files (see Pitfalls).
+- Your existing slurm values files. The overlays in `slurm-values/` only set the login Service and must be passed **last**, together with all of your other `-f` files.
 - Option B: admin rights on the tailnet (Owner, Admin or Network admin).
 
 ## Option A: allow-list on a public Service
@@ -117,13 +117,6 @@ Not tested in this reference. Leave out the `coreweave-load-balancer-type: publi
 Swap the overlay and run `helm upgrade` again. SUNK tracks the annotations it manages (`sunk.coreweave.com/managed-service-annotations`) and removes them from the live Service when they disappear from values:
 - Tailscale -> allow-list: the operator deletes the proxy pod and removes the device from the tailnet. The operator can stay installed.
 - Public -> Tailscale: the public IP is released **immediately**, even if the operator isn't installed yet.
-
-## Pitfalls
-- **Install and verify the operator before applying `tailscale.yaml`.** Otherwise users lose public SSH and only have `kubectl port-forward`. The CKS managed Tailscale integration for the Kubernetes API does not expose Services.
-- **Always pass your full values stack.** Running `helm upgrade` with only the base file and an overlay silently drops anything else (compute NodeSets, SCIM URL), and can grow PVCs to the base size, which can't be undone.
-- **An invalid CIDR blocks login Service updates.** Kubernetes rejects the Service and the SUNK operator reports a reconcile error until it's fixed. Helm does not validate the list.
-- **The allow-list doesn't apply inside the cluster.** Pods in the same cluster can still reach the login IP; the list only filters external clients.
-- **Customer-run.** CoreWeave doesn't run or support the customer's tailnet or the Tailscale operator.
 
 ## References
 - [Restrict access by source IP](https://docs.coreweave.com/products/networking/ingress-service/expose-service-dns#restrict-access-by-source-ip)
