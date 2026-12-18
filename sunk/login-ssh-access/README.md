@@ -21,7 +21,6 @@ Tested with: SUNK operator and slurm chart 8.3.0, CKS (Kubernetes 1.37), Tailsca
 - A CKS cluster with SUNK installed and users provisioned through SCIM (each user has an SSH key on their CoreWeave profile).
 - Your existing slurm values files. The overlays in `slurm-values/` only set the login Service and must be passed **last**, together with all of your other `-f` files (see Pitfalls).
 - Option B: admin rights on the tailnet (Owner, Admin or Network admin).
-- Option C: Direct Connect, a VPC connection or a VPN into the cluster's VPC.
 
 ## Option A: allow-list on a public Service
 
@@ -112,25 +111,7 @@ With Tailscale's default allow-all grant, any device on the tailnet can reach th
 - Tested result: members of the group can SSH; for anyone else the login device doesn't appear in `tailscale status`, its name doesn't resolve and TCP 22 times out. Other ports to the login device are blocked as well, and `kubectl` keeps working.
 
 ## Option C: private Service (Direct Connect, VPC or VPN)
-Not tested end to end in this reference: the test cluster had no Direct Connect or VPC connection.
-
-### Setup
-1. Don't set the `service.beta.kubernetes.io/coreweave-load-balancer-type: public` annotation. Private is the CKS default, so no overlay is needed; if your values set it, remove it and run `helm upgrade` with your full values stack. The operator removes the annotation from the live Service.
-2. Route the client network to the cluster's VPC (Direct Connect, VPC connection or VPN).
-
-### Verify
-```bash
-# The login Service should get a private (RFC 1918) address, not a public one.
-kubectl get svc -n tenant-slurm -o custom-columns='NAME:.metadata.name,IP:.status.loadBalancer.ingress[0].ip' | grep login
-ssh <user>@<private-login-ip>          # from a host on the connected network
-```
-
-### Admin fallback: port forwarding (tested)
-Anyone with Kubernetes access can reach a private login node without network routing:
-```bash
-kubectl port-forward -n tenant-slurm svc/<login-service> 2222:22
-ssh -p 2222 <user>@localhost
-```
+Not tested in this reference. Leave out the `coreweave-load-balancer-type: public` annotation (private is the CKS default) and reach the login Service over Direct Connect, a connected VPC or a VPN.
 
 ## Switching between options
 Swap the overlay and run `helm upgrade` again. SUNK tracks the annotations it manages (`sunk.coreweave.com/managed-service-annotations`) and removes them from the live Service when they disappear from values:
@@ -157,4 +138,4 @@ Swap the overlay and run `helm upgrade` again. SUNK tracks the annotations it ma
 | `<CLUSTER_ID>` | Trust credential issuer | From `kubectl get --raw /.well-known/openid-configuration \| jq -r .issuer` |
 | `TS_CLIENT_ID` | `tailscale/install-operator.sh` | Client ID of the Tailscale trust credential |
 | `<slurm chart>`, `<your values...>` | `helm upgrade` commands | Your slurm chart reference and all of your existing `-f` files |
-| `<user>`, `<login-ip>`, `<private-login-ip>`, `<login-service>`, `slurm-login-<group-or-user>` | Verify steps | Your SCIM username, the login Service IP, the tailnet device name |
+| `<user>`, `<login-ip>`, `slurm-login-<group-or-user>` | Verify steps | Your SCIM username, the login Service IP, the tailnet device name |
