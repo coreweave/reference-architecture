@@ -173,7 +173,6 @@ Run the same `helm upgrade` **without** the overlay, then delete the login pod. 
 | Rollback | Console keys work again |
 
 ## Limitations
-- `srun` from a certificate session wasn't verified (unrelated job error on the test cluster). Slurm jobs use munge, not SSH.
 - Chart 7.x overlay is render-verified only.
 - SUNK Self-Service isn't covered.
 - You run and support your own CA; CoreWeave doesn't.
