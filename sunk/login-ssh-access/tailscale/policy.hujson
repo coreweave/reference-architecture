@@ -1,0 +1,27 @@
+// Merge these entries into your existing tailnet policy file (do not replace it).
+{
+	"tagOwners": {
+		"tag:k8s-operator": [],
+		"tag:k8s":          ["tag:k8s-operator"],
+	},
+
+	// Required on CKS: CKS uses 100.124.0.0/18 internally, which overlaps Tailscale's
+	// default 100.64.0.0/10. Both settings are needed; ipPool alone is not enough.
+	// disable-linux-cgnat-drop-rule only applies to the tagged operator/proxy devices.
+	"nodeAttrs": [
+		{
+			"target": ["tag:k8s", "tag:k8s-operator"],
+			"attr":   ["disable-linux-cgnat-drop-rule"],
+			"ipPool": ["100.64.0.0/13"],
+		},
+	],
+
+	// Example least-privilege access (not part of the tested setup, which used the
+	// default allow-all grant): only group:slurm-users may reach SSH on the login devices.
+	"groups": {
+		"group:slurm-users": ["alice@example.com", "bob@example.com"],
+	},
+	"grants": [
+		{"src": ["group:slurm-users"], "dst": ["tag:k8s"], "ip": ["tcp:22"]},
+	],
+}

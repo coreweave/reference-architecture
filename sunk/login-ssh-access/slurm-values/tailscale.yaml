@@ -1,0 +1,10 @@
+# Option B: login Service on the customer's tailnet via the Tailscale Kubernetes operator.
+# Install and verify the operator first (see README), then layer this as the last -f.
+# Do not set the coreweave-load-balancer-type: public annotation.
+login:
+  common:
+    service:
+      annotations:
+        tailscale.com/expose: "true"
+        # %s becomes the login user or group name, made DNS-safe.
+        tailscale.com/hostname: "slurm-login-%s"
