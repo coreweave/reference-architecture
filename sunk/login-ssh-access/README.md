@@ -1,17 +1,19 @@
 ## Goal
-Limit who can reach SSH on SUNK login nodes. By default customers often expose the login Service with a public IP, which puts port 22 on the internet. This reference covers two tested ways to restrict it:
+Limit who can reach SSH on SUNK login nodes. By default customers often expose the login Service with a public IP, which puts port 22 on the internet. This reference covers three ways to restrict it (A and B were tested end to end):
 
 - **Option A, allow-list:** keep the public IP but only accept SSH from listed client CIDRs (`loadBalancerSourceRanges`).
 - **Option B, Tailscale:** no public IP. The Tailscale Kubernetes operator puts each login Service on the customer's tailnet, and tailnet policy decides who can reach it.
+- **Option C, private Service:** no public IP. Users reach the login node over a network routed to the cluster's VPC (Direct Connect, a connected VPC or a VPN).
 
 This controls network reachability only; sshd still authenticates users (SCIM-provisioned keys).
 
-| | Option A: allow-list | Option B: Tailscale |
-|---|---|---|
-| Who can connect | Clients whose source IP is in the list | Devices on the customer's tailnet, per its policy |
-| Public IP | Yes | No |
-| Customer runs | Nothing extra; needs stable egress IPs | A tailnet and the Tailscale operator |
-| SUNK version | slurm chart v8.3.0+ | any |
+| | Option A: allow-list | Option B: Tailscale | Option C: private (DX / VPC / VPN) |
+|---|---|---|---|
+| Who can connect | Clients whose source IP is in the list | Devices on the customer's tailnet, per its policy | Clients on a network routed to the cluster's VPC |
+| Public IP | Yes | No | No |
+| Customer runs | Nothing extra; needs stable egress IPs | A tailnet and the Tailscale operator | Direct Connect, a VPC connection or a VPN |
+| SUNK version | slurm chart v8.3.0+ | any | any |
+| Tested here | Yes | Yes | `kubectl port-forward` only (no DX/VPC on the test cluster) |
 
 Tested with: SUNK operator and slurm chart 8.3.0, CKS (Kubernetes 1.37), Tailscale operator chart 1.106.6.
 
@@ -19,6 +21,7 @@ Tested with: SUNK operator and slurm chart 8.3.0, CKS (Kubernetes 1.37), Tailsca
 - A CKS cluster with SUNK installed and users provisioned through SCIM (each user has an SSH key on their CoreWeave profile).
 - Your existing slurm values files. The overlays in `slurm-values/` only set the login Service and must be passed **last**, together with all of your other `-f` files (see Pitfalls).
 - Option B: admin rights on the tailnet (Owner, Admin or Network admin).
+- Option C: Direct Connect, a VPC connection or a VPN into the cluster's VPC.
 
 ## Option A: allow-list on a public Service
 
@@ -106,6 +109,27 @@ With Tailscale's default allow-all grant, any device on the tailnet can reach th
 - Without the `tag:coreweave` rule, removing allow-all breaks `kubectl` through the CKS managed Tailscale API proxy.
 - Tested result: members of the group can SSH; for anyone else the login device doesn't appear in `tailscale status`, its name doesn't resolve and TCP 22 times out. Other ports to the login device are blocked as well, and `kubectl` keeps working.
 
+## Option C: private Service (Direct Connect, VPC or VPN)
+Not tested end to end in this reference: the test cluster had no Direct Connect or VPC connection.
+
+### Setup
+1. Don't set the `service.beta.kubernetes.io/coreweave-load-balancer-type: public` annotation. Private is the CKS default, so no overlay is needed; if your values set it, remove it and run `helm upgrade` with your full values stack. The operator removes the annotation from the live Service.
+2. Route the client network to the cluster's VPC (Direct Connect, VPC connection or VPN).
+
+### Verify
+```bash
+# The login Service should get a private (RFC 1918) address, not a public one.
+kubectl get svc -n tenant-slurm -o custom-columns='NAME:.metadata.name,IP:.status.loadBalancer.ingress[0].ip' | grep login
+ssh <user>@<private-login-ip>          # from a host on the connected network
+```
+
+### Admin fallback: port forwarding (tested)
+Anyone with Kubernetes access can reach a private login node without network routing:
+```bash
+kubectl port-forward -n tenant-slurm svc/<login-service> 2222:22
+ssh -p 2222 <user>@localhost
+```
+
 ## Switching between options
 Swap the overlay and run `helm upgrade` again. SUNK tracks the annotations it manages (`sunk.coreweave.com/managed-service-annotations`) and removes them from the live Service when they disappear from values:
 - Tailscale -> allow-list: the operator deletes the proxy pod and removes the device from the tailnet. The operator can stay installed.
@@ -131,4 +155,4 @@ Swap the overlay and run `helm upgrade` again. SUNK tracks the annotations it ma
 | `<CLUSTER_ID>` | Trust credential issuer | From `kubectl get --raw /.well-known/openid-configuration \| jq -r .issuer` |
 | `TS_CLIENT_ID` | `tailscale/install-operator.sh` | Client ID of the Tailscale trust credential |
 | `<slurm chart>`, `<your values...>` | `helm upgrade` commands | Your slurm chart reference and all of your existing `-f` files |
-| `<user>`, `<login-ip>`, `slurm-login-<group-or-user>` | Verify steps | Your SCIM username, the login Service IP, the tailnet device name |
+| `<user>`, `<login-ip>`, `<private-login-ip>`, `<login-service>`, `slurm-login-<group-or-user>` | Verify steps | Your SCIM username, the login Service IP, the tailnet device name |
