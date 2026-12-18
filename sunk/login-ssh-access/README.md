@@ -12,7 +12,7 @@ This controls network reachability only; sshd still authenticates users (SCIM-pr
 | Who can connect | Clients whose source IP is in the list | Devices on the customer's tailnet, per its policy | Clients on a network routed to the cluster's VPC |
 | Public IP | Yes | No | No |
 | Customer runs | Nothing extra; needs stable egress IPs | A tailnet and the Tailscale operator | Direct Connect, a VPC connection or a VPN |
-| SUNK version | slurm chart v8.3.0+ | any | any |
+| SUNK version | slurm chart v8.3.0+ | slurm chart v8.2.0+ | any |
 | Tested here | Yes | Yes | No |
 
 Tested with: SUNK operator and slurm chart 8.3.0, CKS (Kubernetes 1.37), Tailscale operator chart 1.106.6.
@@ -61,7 +61,7 @@ Users also need a grant that lets them reach `tag:k8s` on TCP 22. The default al
 `disable-linux-cgnat-drop-rule` and `ipPool` are both required on CKS (CKS uses `100.124.0.0/18` internally). The drop-rule change removes Tailscale's spoofed-CGNAT protection, but only on devices tagged `tag:k8s` / `tag:k8s-operator`.
 
 ### 2. Trust credential (workload identity, no client secret)
-In the Tailscale admin console: **Settings > Trust credentials > Create > OpenID Connect**.
+In the Tailscale admin console: **Settings > Trust credentials > + Credential > OpenID Connect**.
 
 | Field | Value |
 |---|---|
@@ -82,7 +82,9 @@ Check that the `operator` pod is Running and a `tailscale-operator` device (tag 
 ```bash
 helm upgrade slurm <slurm chart> -n tenant-slurm -f <your values...> -f slurm-values/tailscale.yaml
 ```
-The operator creates one proxy pod per login Service in the `tailscale` namespace and one tailnet device per Service, for example `slurm-login-slurm-users` for a group login pod, or `slurm-login-jdoe-cw1234` for user `jdoe+cw1234` with per-user login pods (per-user naming was not part of this test). In testing, SSH worked about 10 seconds after the operator was installed.
+If your existing values set the `coreweave-load-balancer-type: public` annotation, remove it there: annotation maps merge across `-f` files, so this overlay can't remove it.
+
+The operator creates one proxy pod per login Service in the `tailscale` namespace and one tailnet device per Service, for example `slurm-login-slurm-users` for a group login pod, or `slurm-login-jdoe-cw1234` for user `jdoe+cw1234` with per-user login pods (per-user naming was not part of this test). In testing, the device appeared and SSH worked within about 10 seconds of the `helm upgrade`.
 
 ### Verify (from a device on the tailnet)
 ```bash
@@ -94,7 +96,7 @@ ssh <user>@slurm-login-<group-or-user>
 ### Optional: restrict who can reach SSH
 With Tailscale's default allow-all grant, any device on the tailnet can reach the login nodes. To limit SSH to specific people, replace allow-all with scoped grants (`tailscale/policy-restricted.hujson`):
 
-```json
+```jsonc
 "groups": {
 	"group:sunk-ssh": ["<USER_EMAIL>"],
 },
@@ -117,6 +119,7 @@ Not tested in this reference. Leave out the `coreweave-load-balancer-type: publi
 Swap the overlay and run `helm upgrade` again. SUNK tracks the annotations it manages (`sunk.coreweave.com/managed-service-annotations`) and removes them from the live Service when they disappear from values:
 - Tailscale -> allow-list: the operator deletes the proxy pod and removes the device from the tailnet. The operator can stay installed.
 - Public -> Tailscale: the public IP is released **immediately**, even if the operator isn't installed yet.
+- Tailscale -> allow-list: the login Service gets a public IP again, which may be a different address than before.
 
 ## References
 - [Restrict access by source IP](https://docs.coreweave.com/products/networking/ingress-service/expose-service-dns#restrict-access-by-source-ip)

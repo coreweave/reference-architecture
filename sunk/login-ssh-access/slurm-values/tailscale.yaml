@@ -1,6 +1,7 @@
 # Option B: login Service on the customer's tailnet via the Tailscale Kubernetes operator.
 # Install and verify the operator first (see README), then layer this as the last -f.
-# Do not set the coreweave-load-balancer-type: public annotation.
+# Do not set the coreweave-load-balancer-type: public annotation. If your existing values set it,
+# remove it there: annotation maps merge across -f files, so this overlay can't remove it.
 login:
   common:
     service:
