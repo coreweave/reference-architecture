@@ -1,17 +1,22 @@
 // Merge these entries into your existing tailnet policy file (do not replace it).
-// These are the only additions the tested setup needed; existing grants were left as is.
+// These are the only additions the setup needs; existing grants can stay as they are.
+//
+// The tags are dedicated to this cluster's Tailscale operator rather than the operator
+// defaults (tag:k8s-operator / tag:k8s). On a shared tailnet the defaults can also match
+// devices from other operators, so rules scoped to them would apply to those as well.
 {
 	"tagOwners": {
-		"tag:k8s-operator": [],
-		"tag:k8s":          ["tag:k8s-operator"],
+		"tag:cks-operator": [],                    // the operator's own device
+		"tag:cks-proxy":    ["tag:cks-operator"],  // default tag for any other proxies this operator creates
+		"tag:sunk-login":   ["tag:cks-operator"],  // SUNK login Service proxies
 	},
 
 	// Required on CKS: CKS uses 100.124.0.0/18 internally, which overlaps Tailscale's
 	// default 100.64.0.0/10. Both settings are needed; ipPool alone is not enough.
-	// disable-linux-cgnat-drop-rule only applies to the tagged operator/proxy devices.
+	// disable-linux-cgnat-drop-rule only applies to devices with the tags listed here.
 	"nodeAttrs": [
 		{
-			"target": ["tag:k8s", "tag:k8s-operator"],
+			"target": ["tag:cks-operator", "tag:cks-proxy", "tag:sunk-login"],
 			"attr":   ["disable-linux-cgnat-drop-rule"],
 			"ipPool": ["100.64.0.0/13"],
 		},

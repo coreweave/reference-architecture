@@ -8,8 +8,8 @@
 	},
 
 	"grants": [
-		// SSH to SUNK login devices exposed by the Tailscale operator.
-		{"src": ["group:sunk-ssh"], "dst": ["tag:k8s"], "ip": ["tcp:22"]},
+		// SSH to SUNK login devices only (tag:sunk-login), not other operator proxies.
+		{"src": ["group:sunk-ssh"], "dst": ["tag:sunk-login"], "ip": ["tcp:22"]},
 
 		// Keep these if you remove allow-all:
 		// CKS managed Tailscale API proxy, otherwise kubectl through it breaks.

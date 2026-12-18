@@ -56,11 +56,19 @@ Then list that IP. Proxy egress IPs are shared with other tenants of the proxy a
 Steps 1–3 set up the Tailscale operator on CKS. They summarize [Deploy the Tailscale Kubernetes Operator](https://docs.coreweave.com/products/cks/auth-access/tailscale-operator) as tested here; follow that doc if anything differs, or for Terraform and troubleshooting. If the operator is already installed in the cluster, skip to step 4.
 
 ### 1. Tailnet policy
-Merge the entries from `tailscale/policy.hujson` into the existing tailnet policy (Access controls). Keep `100.64.0.0/13` as is; it's the required value, not an example. A tailnet has one policy file; these entries only add tags and a `nodeAttrs` rule scoped to the new tags, so existing devices and rules are unaffected.
+Merge the entries from `tailscale/policy.hujson` into the existing tailnet policy (Access controls). Keep `100.64.0.0/13` as is; it's the required value, not an example. A tailnet has one policy file; these entries only add new tags and a `nodeAttrs` rule scoped to those tags, so existing devices and rules are unaffected.
 
-Users also need a grant that lets them reach `tag:k8s` on TCP 22. The default allow-all grant already does; if your tailnet restricts access, add a grant for the users or groups who should SSH in.
+The policy uses tags dedicated to this cluster's operator instead of the operator defaults (`tag:k8s-operator`, `tag:k8s`), because on a shared tailnet other Tailscale operators use the defaults too:
 
-`disable-linux-cgnat-drop-rule` and `ipPool` are both required on CKS (CKS uses `100.124.0.0/18` internally). The drop-rule change removes Tailscale's spoofed-CGNAT protection, but only on devices tagged `tag:k8s` / `tag:k8s-operator`.
+| Tag | Used by |
+|---|---|
+| `tag:cks-operator` | The operator's own device |
+| `tag:sunk-login` | SUNK login Service proxies (set by `slurm-values/tailscale.yaml`) |
+| `tag:cks-proxy` | Any other proxies this operator creates (the operator's default proxy tag) |
+
+Users also need a grant that lets them reach `tag:sunk-login` on TCP 22. The default allow-all grant already does; if your tailnet restricts access, see [Optional: restrict who can reach SSH](#optional-restrict-who-can-reach-ssh).
+
+`disable-linux-cgnat-drop-rule` and `ipPool` are both required on CKS (CKS uses `100.124.0.0/18` internally). The drop-rule change removes Tailscale's spoofed-CGNAT protection, but only on devices with the three tags above, not on other operators' devices.
 
 ### 2. Trust credential (workload identity, no client secret)
 In the Tailscale admin console: **Settings > Trust credentials > + Credential > OpenID Connect**.
@@ -70,12 +78,12 @@ In the Tailscale admin console: **Settings > Trust credentials > + Credential > 
 | Issuer | Custom issuer: `https://oidc.cks.coreweave.com/id/<CLUSTER_ID>` (`kubectl get --raw /.well-known/openid-configuration \| jq -r .issuer`) |
 | Subject | `system:serviceaccount:tailscale:operator` |
 | Audience | leave blank (Tailscale generates `api.tailscale.com/<CLIENT_ID>`) |
-| Scopes | Write on **General > Services**, **Devices > Core**, **Keys > Auth Keys**, each with tag `tag:k8s-operator` |
+| Scopes | Write on **General > Services**, **Devices > Core**, **Keys > Auth Keys**, each with tag `tag:cks-operator` |
 
 Copy the Client ID. It isn't a secret.
 
 ### 3. Install the operator
-From the CKS doc ([Install the chart](https://docs.coreweave.com/products/cks/auth-access/tailscale-operator)). Replace both occurrences of `CLIENT_ID` with the trust credential's Client ID and leave `oauth.clientSecret` unset:
+From the CKS doc ([Install the chart](https://docs.coreweave.com/products/cks/auth-access/tailscale-operator)), plus the two `defaultTags` settings so the operator uses the tags from step 1 instead of the defaults. Replace both occurrences of `CLIENT_ID` with the trust credential's Client ID and leave `oauth.clientSecret` unset:
 ```bash
 helm repo add tailscale https://pkgs.tailscale.com/helmcharts
 helm repo update
@@ -88,15 +96,30 @@ helm upgrade \
   --create-namespace \
   --set-string oauth.clientId="CLIENT_ID" \
   --set-string oauth.audience="api.tailscale.com/CLIENT_ID" \
+  --set-string 'operatorConfig.defaultTags[0]=tag:cks-operator' \
+  --set-string proxyConfig.defaultTags=tag:cks-proxy \
   --wait
 ```
-Check that the `operator` pod is Running and a `tailscale-operator` device (tag `tag:k8s-operator`) appears in the tailnet.
+Check that the `operator` pod is Running and a `tailscale-operator` device (tag `tag:cks-operator`) appears in the tailnet.
+
+> [!NOTE]
+> **Operator already installed with the default tags:** add the new tags to the policy (step 1) and to the trust credential (step 2), then run the `helm upgrade` above. If the operator device keeps `tag:k8s-operator` afterwards, delete it in the admin console and restart the operator so it registers again with the new tag. Existing proxies keep their old tags until they're recreated. Remove the old `tag:k8s` / `tag:k8s-operator` entries from the policy only after every device has moved to the new tags.
 
 ### 4. Expose the login Service
-```bash
-helm upgrade slurm <slurm chart> -n tenant-slurm -f <your values...> -f slurm-values/tailscale.yaml
-```
-If your existing values set the `coreweave-load-balancer-type: public` annotation, remove it there: annotation maps merge across `-f` files, so this overlay can't remove it.
+1. If the login Service has a public IP today (for example you're moving from Option A), note it so you can check it afterwards:
+   ```bash
+   kubectl get svc -n tenant-slurm -o custom-columns='NAME:.metadata.name,IP:.status.loadBalancer.ingress[0].ip' | grep login
+   ```
+2. Remove the `service.beta.kubernetes.io/coreweave-load-balancer-type: public` annotation from your existing values files. Do this **before** the upgrade: annotation maps merge across `-f` files, so the overlay can't remove it, and if it stays, SSH over Tailscale works while the public endpoint stays open too. On slurm chart v8.2.0 and earlier, also remove it from the live Service (see [Switching between options](#switching-between-options)).
+3. Apply the overlay:
+   ```bash
+   helm upgrade slurm <slurm chart> -n tenant-slurm -f <your values...> -f slurm-values/tailscale.yaml
+   ```
+4. If the Service had a public IP, check from a machine **outside** the tailnet that it no longer accepts SSH. Coming from Option A, run this from an address that was in the allow-list; from any other address the allow-list would block it anyway and the check would pass for the wrong reason:
+   ```bash
+   nc -vz -w 5 <old-login-ip> 22    # should time out or be refused
+   kubectl get svc -n tenant-slurm | grep login    # EXTERNAL-IP should be empty / <none>
+   ```
 
 > [!NOTE]
 > **slurm chart before v8.1.0:** the `%s` in `tailscale.com/hostname` isn't filled in. Set the full name instead, for example `tailscale.com/hostname: "slurm-login-slurm-users"`.
@@ -120,13 +143,14 @@ With Tailscale's default allow-all grant, any device on the tailnet can reach th
 	"group:sunk-ssh": ["<USER_EMAIL>"],
 },
 "grants": [
-	{"src": ["group:sunk-ssh"],     "dst": ["tag:k8s"],        "ip": ["tcp:22"]},
+	{"src": ["group:sunk-ssh"],     "dst": ["tag:sunk-login"], "ip": ["tcp:22"]},
 	// Keep these if you remove allow-all:
 	{"src": ["autogroup:member"],   "dst": ["tag:coreweave"],  "ip": ["*"]},  // CKS managed Tailscale API proxy (kubectl)
 	{"src": ["autogroup:member"],   "dst": ["autogroup:self"], "ip": ["*"]},  // users' own devices
 ],
 ```
 
+- The grant targets `tag:sunk-login`, so `group:sunk-ssh` only reaches port 22 on SUNK login devices, not on other proxies in the tailnet.
 - `group:sunk-ssh` is a Tailscale group and controls who can **reach** port 22. Users still need to be in the SUNK/SCIM login group and have an SSH key to **log in**; the two lists are managed separately.
 - Without the `tag:coreweave` rule, removing allow-all breaks `kubectl` through the CKS managed Tailscale API proxy.
 - Tested result: members of the group can SSH; for anyone else the login device doesn't appear in `tailscale status`, its name doesn't resolve and TCP 22 times out. Other ports to the login device are blocked as well, and `kubectl` keeps working.
@@ -163,3 +187,4 @@ kubectl annotate svc -n tenant-slurm <LOGIN_SERVICE> service.beta.kubernetes.io/
 | `<slurm chart>`, `<your values...>` | `helm upgrade` commands | Your slurm chart reference and all of your existing `-f` files |
 | `<LOGIN_SERVICE>` | Switching (chart v8.2.0 and earlier) | Login Service name, from `kubectl get svc -n tenant-slurm \| grep login` |
 | `<user>`, `<login-ip>`, `slurm-login-<group-or-user>` | Verify steps | Your SCIM username, the login Service IP, the tailnet device name |
+| `<old-login-ip>` | Option B step 4 | The login Service's previous public IP, noted before the upgrade |
