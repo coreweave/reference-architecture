@@ -73,8 +73,20 @@ In the Tailscale admin console: **Settings > Trust credentials > + Credential > 
 Copy the Client ID. It isn't a secret.
 
 ### 3. Install the operator
+From the CKS doc ([Install the chart](https://docs.coreweave.com/products/cks/auth-access/tailscale-operator)). Replace both occurrences of `CLIENT_ID` with the trust credential's Client ID and leave `oauth.clientSecret` unset:
 ```bash
-TS_CLIENT_ID=<client id> ./tailscale/install-operator.sh
+helm repo add tailscale https://pkgs.tailscale.com/helmcharts
+helm repo update
+
+helm upgrade \
+  --install \
+  tailscale-operator \
+  tailscale/tailscale-operator \
+  --namespace=tailscale \
+  --create-namespace \
+  --set-string oauth.clientId="CLIENT_ID" \
+  --set-string oauth.audience="api.tailscale.com/CLIENT_ID" \
+  --wait
 ```
 Check that the `operator` pod is Running and a `tailscale-operator` device (tag `tag:k8s-operator`) appears in the tailnet.
 
@@ -132,6 +144,6 @@ Swap the overlay and run `helm upgrade` again. SUNK tracks the annotations it ma
 | `<CLIENT_EGRESS_CIDR_1>`, `<CLIENT_EGRESS_CIDR_2>` | `slurm-values/allowlist.yaml` | Client source CIDRs allowed to SSH (Option A). Find them with `echo $SSH_CONNECTION` on the login node |
 | `<USER_EMAIL>` | `tailscale/policy-restricted.hujson` (optional) | Tailnet users allowed to reach SSH on the login nodes |
 | `<CLUSTER_ID>` | Trust credential issuer | From `kubectl get --raw /.well-known/openid-configuration \| jq -r .issuer` |
-| `TS_CLIENT_ID` | `tailscale/install-operator.sh` | Client ID of the Tailscale trust credential |
+| `CLIENT_ID` | Operator `helm upgrade --install` (step 3) | Client ID of the Tailscale trust credential |
 | `<slurm chart>`, `<your values...>` | `helm upgrade` commands | Your slurm chart reference and all of your existing `-f` files |
 | `<user>`, `<login-ip>`, `slurm-login-<group-or-user>` | Verify steps | Your SCIM username, the login Service IP, the tailnet device name |
