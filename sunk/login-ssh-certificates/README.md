@@ -69,19 +69,25 @@ kubectl delete pod -n <SLURM_NAMESPACE> <LOGIN_POD>
 # user: create a key (once)
 ssh-keygen -t ed25519 -f ~/.ssh/sunk
 
-# CA: sign it for 8 hours for the user's cluster username
-ssh-keygen -s user_ca -I "<KEY_ID>" -n "<CLUSTER_USERNAME>" -V -5m:+8h ~/.ssh/sunk.pub
+# CA: sign it for 8 hours (example user jdoe+cw1234)
+ssh-keygen -s user_ca -I "jdoe@company.com" -n "jdoe+cw1234" -V -5m:+8h ~/.ssh/sunk.pub
 #   creates ~/.ssh/sunk-cert.pub
 
 # check the certificate
 ssh-keygen -L -f ~/.ssh/sunk-cert.pub
 ```
+| Flag | Example | What it is |
+|---|---|---|
+| `-I` | `jdoe@company.com` | A label for the certificate (any text). Not checked at login; it appears in the sshd log so you can see whose certificate was used |
+| `-n` | `jdoe+cw1234` | The username this certificate can log in as. **Must exactly match** the user's cluster username (run `id -un` on the login node), not their email |
+| `-V` | `-5m:+8h` | Valid from 5 minutes ago (allows for clock differences) to 8 hours from now |
+
 Example output:
 ```text
 /home/jdoe/.ssh/sunk-cert.pub:
         Type: ssh-ed25519-cert-v01@openssh.com user certificate
         Signing CA: ED25519 SHA256:... (using ssh-ed25519)
-        Key ID: "jdoe"
+        Key ID: "jdoe@company.com"
         Valid: from 2026-12-18T11:29:08 to 2026-12-18T19:34:08
         Principals:
                 jdoe+cw1234
@@ -123,7 +129,7 @@ The login pod's sshd log shows which CA signed each accepted certificate:
 kubectl logs -n <SLURM_NAMESPACE> <LOGIN_POD> -c sshd | grep -E "Accepted|Certificate invalid"
 ```
 ```text
-Accepted publickey for jdoe+cw1234 from 10.0.0.10 port 64661 ssh2: ED25519-CERT SHA256:... ID jdoe (serial 0) CA ED25519 SHA256:...
+Accepted publickey for jdoe+cw1234 from 10.0.0.10 port 64661 ssh2: ED25519-CERT SHA256:... ID jdoe@company.com (serial 0) CA ED25519 SHA256:...
 Certificate invalid: expired
 ```
 
