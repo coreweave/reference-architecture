@@ -87,6 +87,25 @@ tailscale status | grep slurm-login
 ssh <user>@slurm-login-<group-or-user>
 ```
 
+### Optional: restrict who can reach SSH
+With Tailscale's default allow-all grant, any device on the tailnet can reach the login nodes. To limit SSH to specific people, replace allow-all with scoped grants (`tailscale/policy-restricted.hujson`):
+
+```json
+"groups": {
+	"group:sunk-ssh": ["<USER_EMAIL>"],
+},
+"grants": [
+	{"src": ["group:sunk-ssh"],     "dst": ["tag:k8s"],        "ip": ["tcp:22"]},
+	// Keep these if you remove allow-all:
+	{"src": ["autogroup:member"],   "dst": ["tag:coreweave"],  "ip": ["*"]},  // CKS managed Tailscale API proxy (kubectl)
+	{"src": ["autogroup:member"],   "dst": ["autogroup:self"], "ip": ["*"]},  // users' own devices
+],
+```
+
+- `group:sunk-ssh` is a Tailscale group and controls who can **reach** port 22. Users still need to be in the SUNK/SCIM login group and have an SSH key to **log in**; the two lists are managed separately.
+- Without the `tag:coreweave` rule, removing allow-all breaks `kubectl` through the CKS managed Tailscale API proxy.
+- Tested result: members of the group can SSH; for anyone else the login device doesn't appear in `tailscale status`, its name doesn't resolve and TCP 22 times out. Other ports to the login device are blocked as well, and `kubectl` keeps working.
+
 ## Switching between options
 Swap the overlay and run `helm upgrade` again. SUNK tracks the annotations it manages (`sunk.coreweave.com/managed-service-annotations`) and removes them from the live Service when they disappear from values:
 - Tailscale -> allow-list: the operator deletes the proxy pod and removes the device from the tailnet. The operator can stay installed.
@@ -108,6 +127,7 @@ Swap the overlay and run `helm upgrade` again. SUNK tracks the annotations it ma
 | Placeholder | Where | What to put |
 |---|---|---|
 | `<CLIENT_EGRESS_CIDR_1>`, `<CLIENT_EGRESS_CIDR_2>` | `slurm-values/allowlist.yaml` | Client source CIDRs allowed to SSH (Option A). Find them with `echo $SSH_CONNECTION` on the login node |
+| `<USER_EMAIL>` | `tailscale/policy-restricted.hujson` (optional) | Tailnet users allowed to reach SSH on the login nodes |
 | `<CLUSTER_ID>` | Trust credential issuer | From `kubectl get --raw /.well-known/openid-configuration \| jq -r .issuer` |
 | `TS_CLIENT_ID` | `tailscale/install-operator.sh` | Client ID of the Tailscale trust credential |
 | `<slurm chart>`, `<your values...>` | `helm upgrade` commands | Your slurm chart reference and all of your existing `-f` files |

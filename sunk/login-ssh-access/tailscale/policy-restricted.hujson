@@ -1,0 +1,20 @@
+// OPTIONAL: restrict who can reach SSH on SUNK login nodes.
+// Use with policy.hujson. Replaces the default allow-all grant; merge into your
+// existing policy and keep any other grants your tailnet needs.
+{
+	"groups": {
+		// Tailscale group (not the SUNK/SCIM group): who may reach the login nodes.
+		"group:sunk-ssh": ["<USER_EMAIL>"],
+	},
+
+	"grants": [
+		// SSH to SUNK login devices exposed by the Tailscale operator.
+		{"src": ["group:sunk-ssh"], "dst": ["tag:k8s"], "ip": ["tcp:22"]},
+
+		// Keep these if you remove allow-all:
+		// CKS managed Tailscale API proxy, otherwise kubectl through it breaks.
+		{"src": ["autogroup:member"], "dst": ["tag:coreweave"], "ip": ["*"]},
+		// Users' own devices.
+		{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"]},
+	],
+}
