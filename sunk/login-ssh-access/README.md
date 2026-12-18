@@ -9,6 +9,15 @@ This controls network reachability only; sshd still authenticates users (SCIM-pr
 
 **Scope:** SUNK Standard (Helm-managed slurm chart). SUNK Self-Service manages the login Service itself, so these values don't apply there.
 
+> [!IMPORTANT]
+> **The files in `slurm-values/` are overlays, not complete values files.** They assume SUNK is already deployed with your own slurm values, and they only change the login Service. Always pass them **after** all of your existing `-f` files. Running `helm upgrade` with only an overlay resets everything else in the release to chart defaults.
+>
+> If you don't have the values files at hand, export what the release is using now and pass that first:
+> ```bash
+> helm get values slurm -n tenant-slurm -o yaml > current-values.yaml
+> helm upgrade slurm <slurm chart> -n tenant-slurm -f current-values.yaml -f slurm-values/<overlay>.yaml
+> ```
+
 | | Option A: allow-list | Option B: Tailscale | Option C: private (DX / VPC / VPN) |
 |---|---|---|---|
 | Who can connect | Clients whose source IP is in the list | Devices on the customer's tailnet, per its policy | Clients on a network routed to the cluster's VPC |
@@ -21,7 +30,7 @@ Tested with: SUNK operator and slurm chart 8.3.0, CKS (Kubernetes 1.37), Tailsca
 
 ## Pre-Reqs
 - A CKS cluster with SUNK Standard (Helm) installed and users provisioned through SCIM (each user has an SSH key on their CoreWeave profile).
-- Your existing slurm values files. The overlays in `slurm-values/` only set the login Service and must be passed **last**, together with all of your other `-f` files.
+- Your existing slurm values files (or `helm get values` output; see the note at the top). The overlays in `slurm-values/` only set the login Service and must be passed **last**, together with all of your other `-f` files.
 - Option B: admin rights on the tailnet (Owner, Admin or Network admin).
 
 ## Option A: allow-list on a public Service
@@ -184,7 +193,7 @@ kubectl annotate svc -n tenant-slurm <LOGIN_SERVICE> service.beta.kubernetes.io/
 | `<USER_EMAIL>` | `tailscale/policy-restricted.hujson` (optional) | Tailnet users allowed to reach SSH on the login nodes |
 | `<CLUSTER_ID>` | Trust credential issuer | From `kubectl get --raw /.well-known/openid-configuration \| jq -r .issuer` |
 | `CLIENT_ID` | Operator `helm upgrade --install` (step 3) | Client ID of the Tailscale trust credential |
-| `<slurm chart>`, `<your values...>` | `helm upgrade` commands | Your slurm chart reference and all of your existing `-f` files |
+| `<slurm chart>`, `<your values...>` | `helm upgrade` commands | Your slurm chart reference and all of your existing `-f` files (or `current-values.yaml` from `helm get values`) |
 | `<LOGIN_SERVICE>` | Switching (chart v8.2.0 and earlier) | Login Service name, from `kubectl get svc -n tenant-slurm \| grep login` |
 | `<user>`, `<login-ip>`, `slurm-login-<group-or-user>` | Verify steps | Your SCIM username, the login Service IP, the tailnet device name |
 | `<old-login-ip>` | Option B step 4 | The login Service's previous public IP, noted before the upgrade |
