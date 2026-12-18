@@ -173,7 +173,6 @@ Run the same `helm upgrade` **without** the overlay, then delete the login pod. 
 | Rollback | Console keys work again |
 
 ## Limitations
-- Chart 7.x overlay is render-verified only.
 - SUNK Self-Service isn't covered.
 - You run and support your own CA; CoreWeave doesn't.
 - This controls *how* users log in. To also limit *who can reach* port 22, combine it with a network restriction on the login Service.
