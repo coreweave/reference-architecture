@@ -24,7 +24,7 @@ Tested with: SUNK operator and slurm chart 8.3.0, CKS (Kubernetes 1.37), Tailsca
 
 ### Setup
 1. Find the source IP that SSH actually comes from (see [Finding the client IP](#finding-the-client-ip)).
-2. Put the CIDRs in `slurm-values/allowlist.yaml`.
+2. In `slurm-values/allowlist.yaml`, replace `<CLIENT_EGRESS_CIDR_1>` / `<CLIENT_EGRESS_CIDR_2>` with your CIDRs (add or remove lines as needed).
 3. Apply:
    ```bash
    helm upgrade slurm <slurm chart> -n tenant-slurm -f <your values...> -f slurm-values/allowlist.yaml
@@ -50,7 +50,7 @@ Then list that IP. Proxy egress IPs are shared with other tenants of the proxy a
 ## Option B: Tailscale
 
 ### 1. Tailnet policy
-Merge the entries from `tailscale/policy.hujson` into the existing tailnet policy (Access controls). A tailnet has one policy file; these entries only add tags and a `nodeAttrs` rule scoped to the new tags, so existing devices and rules are unaffected.
+Merge the entries from `tailscale/policy.hujson` into the existing tailnet policy (Access controls). Keep `100.64.0.0/13` as is; it's the required value, not an example. If you use the example grant, replace `<USER_1_EMAIL>` / `<USER_2_EMAIL>` with your users. A tailnet has one policy file; these entries only add tags and a `nodeAttrs` rule scoped to the new tags, so existing devices and rules are unaffected.
 
 `disable-linux-cgnat-drop-rule` and `ipPool` are both required on CKS (CKS uses `100.124.0.0/18` internally). The drop-rule change removes Tailscale's spoofed-CGNAT protection, but only on devices tagged `tag:k8s` / `tag:k8s-operator`.
 
@@ -101,3 +101,13 @@ Swap the overlay and run `helm upgrade` again. SUNK tracks the annotations it ma
 - [Restrict access by source IP](https://docs.coreweave.com/products/networking/ingress-service/expose-service-dns#restrict-access-by-source-ip)
 - [Deploy the Tailscale Kubernetes Operator on CKS](https://docs.coreweave.com/products/cks/auth-access/tailscale-operator)
 - [Expose SSH access for SUNK login nodes](https://docs.coreweave.com/products/sunk/deploy_sunk/configure-slurm-individual-login#expose-ssh-access)
+
+## Values to fill in
+| Placeholder | Where | What to put |
+|---|---|---|
+| `<CLIENT_EGRESS_CIDR_1>`, `<CLIENT_EGRESS_CIDR_2>` | `slurm-values/allowlist.yaml` | Client source CIDRs allowed to SSH (Option A). Find them with `echo $SSH_CONNECTION` on the login node |
+| `<USER_1_EMAIL>`, `<USER_2_EMAIL>` | `tailscale/policy.hujson` | Tailnet users allowed to reach the login nodes (only if you use the example grant) |
+| `<CLUSTER_ID>` | Trust credential issuer | From `kubectl get --raw /.well-known/openid-configuration \| jq -r .issuer` |
+| `TS_CLIENT_ID` | `tailscale/install-operator.sh` | Client ID of the Tailscale trust credential |
+| `<slurm chart>`, `<your values...>` | `helm upgrade` commands | Your slurm chart reference and all of your existing `-f` files |
+| `<user>`, `<login-ip>`, `slurm-login-<group-or-user>` | Verify steps | Your SCIM username, the login Service IP, the tailnet device name |

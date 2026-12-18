@@ -19,7 +19,7 @@
 	// Example least-privilege access (not part of the tested setup, which used the
 	// default allow-all grant): only group:slurm-users may reach SSH on the login devices.
 	"groups": {
-		"group:slurm-users": ["alice@example.com", "bob@example.com"],
+		"group:slurm-users": ["<USER_1_EMAIL>", "<USER_2_EMAIL>"],   // REQUIRED if you use this grant
 	},
 	"grants": [
 		{"src": ["group:slurm-users"], "dst": ["tag:k8s"], "ip": ["tcp:22"]},

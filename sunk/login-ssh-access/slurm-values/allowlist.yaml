@@ -7,8 +7,10 @@ login:
       annotations:
         service.beta.kubernetes.io/coreweave-load-balancer-type: public
         service.beta.kubernetes.io/coreweave-load-balancer-ip-families: ipv4
-      # IPv4 CIDRs of everyone who needs SSH (office, VPN/proxy egress, CI runners).
-      # Use the source IP the login node sees (echo $SSH_CONNECTION), see README.
+      # REQUIRED: replace the placeholders with the IPv4 CIDRs allowed to SSH in,
+      # e.g. office or VPN/proxy egress ranges and CI runners. Use /32 for one address.
+      # Use the source IP the login node sees (echo $SSH_CONNECTION), not curl ifconfig.me; see README.
+      # An invalid entry (such as an unreplaced placeholder) blocks login Service updates.
       loadBalancerSourceRanges:
-        - "203.0.113.0/24"
-        - "198.51.100.7/32"
+        - "<CLIENT_EGRESS_CIDR_1>"
+        - "<CLIENT_EGRESS_CIDR_2>"
