@@ -1,281 +1,125 @@
 ## Goal
-Replace standing SSH keys on SUNK login and compute nodes with short-lived **SSH certificates** issued by the customer's own certificate authority (CA).
+Replace standing SSH keys on SUNK login and compute nodes with short-lived **SSH certificates** signed by your own certificate authority (CA).
 
-By default, users upload an SSH key to the CoreWeave Console, nsscache syncs it to the login and compute pods, and the key works until someone deletes it. With this setup:
+- sshd accepts only certificates signed by your CA, for the right username, until they expire.
+- Console-uploaded keys and `~/.ssh/authorized_keys` stop working.
+- Users, groups, sudo and Slurm accounts still come from SCIM, as before.
 
-- sshd accepts only certificates signed by a CA the customer controls, for the matching username, and only until they expire.
-- Console-uploaded keys and `~/.ssh/authorized_keys` are ignored.
-- Users, groups, sudo and Slurm accounts still come from SCIM through nsscache, as before. Only how users prove who they are changes.
+Standard OpenSSH (`TrustedUserCAKeys`), set through the slurm chart values. No SUNK code changes.
 
-No SUNK code changes are needed; this is standard OpenSSH (`TrustedUserCAKeys`) configured through the slurm chart values.
-
-Tested with: SUNK operator and slurm chart **8.3.0** on CKS (Kubernetes 1.37), OpenSSH 9.6p1 in the SUNK images. Values for slurm chart **7.x** are included but only render-verified against 7.4.1 (see [Versions](#versions)).
+Tested on SUNK / slurm chart **8.3.0** on CKS. A 7.x overlay is included (render-verified on 7.4.1 only).
 
 ## How it works
 ```
-Customer CA ──signs──▶ user certificate (user's public key + username + expiry + CA signature)
-     │
-     └─ CA public key ──▶ ConfigMap ssh-user-ca ──mounted──▶ /etc/ssh/trusted-user-ca/user_ca.pub
-                                                              (login and compute pods)
+Your CA ──signs──▶ user certificate (user's key + username + expiry)
 
-ssh with certificate ──▶ sshd checks:  1. signed by a CA in user_ca.pub?
-                                       2. within its validity window?
-                                       3. a principal equals the login username?
-                                       4. client holds the matching private key?
-                                       all yes ──▶ logged in as the SCIM user
+CA public key ──▶ ConfigMap ssh-user-ca ──mounted──▶ login + compute pods
+                                                     sshd trusts certificates signed by it
 ```
-- The cluster only ever holds the CA's **public** key.
-- sshd reads the CA file on every login, and the ConfigMap is mounted as a directory, so adding or removing a CA takes effect without restarting pods.
-- Removing the `sshkey` nsscache map stops Console keys from being synced, and `AuthorizedKeysFile none` makes sshd ignore `~/.ssh/authorized_keys`.
-
-## Pre-Reqs
-- SUNK Standard (Helm) with SCIM user provisioning through nsscache. SUNK Self-Service is not covered (see [Limitations](#limitations)).
-- Your existing slurm values files. The overlay must be passed **last**, together with all of your other `-f` files.
-- Helm 3.13 or later for `--dry-run=server` (with older Helm, use plain `--dry-run`).
-- An SSH certificate authority that issues standard OpenSSH user certificates. Common choices: an SSH CA product tied to your IdP (for example Teleport, Smallstep `step-ca`, HashiCorp Vault's SSH secrets engine), or `ssh-keygen` for testing.
-- The CA's **public** key (one line, for example `ssh-ed25519 AAAA... my-user-ca`). Never share or upload the CA private key.
-- The CA must put each user's **cluster username** in the certificate's principals. That is the SCIM POSIX username, which includes the org suffix, for example `jdoe+cw1234`, not the user's email. Check a user's name with `id -un` on the login node.
+The cluster only holds the CA's **public** key. Adding or removing a CA later needs no pod restart.
 
 ## Before you start
-Once compute pods restart with these values, Console keys and `~/.ssh/authorized_keys` stop working there, even before you restart the login pods. Check these first:
-
-- [ ] **Jobs that `ssh` between nodes.** Anything a job launches over SSH from one compute node to another (for example `mpirun` with an ssh launcher, `pdsh`, DeepSpeed's default multi-node launcher, Horovod with ssh, or scripts that `ssh` to peers) relies on keys in the shared home's `~/.ssh/authorized_keys` and fails after the change: a batch job has no certificate or forwarded agent. Move these jobs to Slurm-native launch first, for example `srun`, `mpirun` under Slurm/PMIx, `torchrun` started by `srun`, or `deepspeed --launcher slurm`.
-- [ ] **The CA issues working certificates.** Issue a certificate to a test user with their exact cluster username as principal and check it with `ssh-keygen -L -f <cert>` (Using it, below).
-- [ ] **Users have certificates before the cutover**, and know how to log in with them.
-- [ ] **Try it on a non-production cluster first**, if you have one.
+- [ ] **Jobs that `ssh` between compute nodes will break** (for example `mpirun` with an ssh launcher, `pdsh`, DeepSpeed's default launcher). Move them to `srun` / Slurm-native launchers first.
+- [ ] Certificates must use the user's **cluster username** (for example `jdoe+cw1234`, check with `id -un`), not their email.
+- [ ] Try it on a non-production cluster first, if you have one.
 
 ## Setup
 
-### 1. Get the CA public key file
-**Already have a CA product** (Teleport, Smallstep, Vault, ...): export its **user** CA public key (see your product's docs) and save it as `user_ca.pub`. Some exports add a prefix such as `cert-authority` or `@cert-authority` in front of the key; remove it so each line starts with the key type.
+### Step 1: Create the CA
+Already have a CA product (Teleport, Smallstep, Vault, ...)? Export its **user** CA public key as `user_ca.pub` and skip to step 2.
 
-**No CA yet** (testing, or a small team): create one with `ssh-keygen`:
+Otherwise:
 ```bash
 ssh-keygen -t ed25519 -f user_ca -C "sunk-user-ca"
-# user_ca      private key: signs user certificates. Keep it offline or in a secrets manager; never put it in the cluster or git.
-# user_ca.pub  public key:  the only file the cluster needs (next step)
 ```
+- `user_ca` = private key. Keep it safe; never put it in the cluster or git.
+- `user_ca.pub` = public key. The only file the cluster needs.
 
 > [!WARNING]
-> **Don't edit or add anything else to this file.** Each line must be just `<key-type> <base64-key> [comment]`. sshd stops reading at the first line it can't parse, so a stray line above the CA (a note, a pasted header, Windows line endings) rejects **every** login, and `ssh-keygen -l` won't flag it. RSA CAs must sign with `rsa-sha2-256` or `rsa-sha2-512` (OpenSSH 8.2+ rejects SHA-1 signatures).
+> Don't add anything else to `user_ca.pub`. Each line must start with the key type (`ssh-ed25519 AAAA...`). A stray line at the top (a note, a `cert-authority` prefix, Windows line endings) blocks **every** login.
 
-### 2. Create the ConfigMap (before the values)
+### Step 2: Create the ConfigMap
 ```bash
-kubectl create configmap ssh-user-ca -n <SLURM_NAMESPACE> --from-file=user_ca.pub=user_ca.pub \
-  --dry-run=client -o yaml | kubectl apply -f -
+kubectl create configmap ssh-user-ca -n <SLURM_NAMESPACE> --from-file=user_ca.pub=user_ca.pub
 ```
-The same command updates the ConfigMap later (rotation). Or apply `manifests/ssh-user-ca-configmap.yaml` after replacing `<CA_PUBLIC_KEY>` with your CA public key. **Applying it with the placeholder still in it rejects every login**: the pods start normally, but the file holds no valid CA and Console keys are already disabled. Prefer `--from-file` on the file from step 1.
+Do this **before** step 3: pods that mount it can't start without it.
 
-Create it first: login and compute pods that mount it can't start while it's missing (see [Troubleshooting](#troubleshooting)).
-
-### 3. Add the slurm values
-Find your release and the chart version it runs, and use that **same version** in every `helm template`, `helm upgrade` and rollback command below, so applying this doesn't also upgrade Slurm:
+### Step 3: Apply the slurm values
+Find your release and chart version, and use the **same version** so you don't also upgrade Slurm:
 ```bash
-helm list -n <SLURM_NAMESPACE>        # CHART column, for example slurm-8.3.0 -> <CHART_VERSION> = 8.3.0
+helm list -n <SLURM_NAMESPACE>     # CHART column, e.g. slurm-8.3.0 -> 8.3.0
 ```
-If you deploy from a local chart archive, use that same archive instead of `--version`.
-
-Use the overlay for your chart version:
-
-| slurm chart | Overlay |
-|---|---|
-| 8.x | `slurm-values/ssh-ca-v8.yaml` (tested on 8.3.0) |
-| 7.x | `slurm-values/ssh-ca-v7.yaml` (render-verified on 7.4.1) |
-
-Before layering the overlay, check what your values already set:
-- **Lists are replaced, not merged.** If your values set `compute.volumes` / `compute.volumeMounts` or the login volume lists, add the `ssh-user-ca` entries to your own lists instead of layering the overlay's lists.
-- **`login.sshdConfig`:** if your values set it as a **map**, Helm merges it with the overlay's map: your other directives stay, and the overlay wins for the keys it sets. Check that none of your remaining directives undo certificate-only login (for example `PasswordAuthentication`, `AuthorizedKeysCommand`, `AuthorizedKeysFile`). If your values set it as a **string** (the 7.x style), the overlay's map replaces it, so copy your directives into the map. Check the result in the rendered `sshd-conf` ConfigMap.
-
-Render before applying to catch value-shape mistakes:
+Add the overlay **last**, after all your existing values files:
 ```bash
-helm template <RELEASE> <slurm chart> --version <CHART_VERSION> -n <SLURM_NAMESPACE> -f <your values...> -f slurm-values/ssh-ca-v8.yaml >/dev/null
-helm upgrade <RELEASE> <slurm chart> --version <CHART_VERSION> -n <SLURM_NAMESPACE> -f <your values...> -f slurm-values/ssh-ca-v8.yaml --dry-run=server >/dev/null
+helm upgrade <RELEASE> oci://sunk.cwcr.io/charts/slurm --version <CHART_VERSION> -n <SLURM_NAMESPACE> \
+  -f <your values files...> \
+  -f slurm-values/ssh-ca-v8.yaml          # use ssh-ca-v7.yaml on chart 7.x
+```
+> [!NOTE]
+> If your own values already set `compute.volumes` / `volumeMounts` or the login volume lists, copy the `ssh-user-ca` entries into your lists instead (Helm replaces lists, it doesn't merge them).
+
+### Step 4: Restart the login pod
+Compute pods restart on their own. Login pods on 8.x don't, so delete them (this disconnects current login sessions):
+```bash
+kubectl delete pod -n <SLURM_NAMESPACE> <LOGIN_POD>
 ```
 
-### 4. Apply and roll the pods
+### Step 5: Issue a certificate and log in
 ```bash
-helm upgrade <RELEASE> <slurm chart> --version <CHART_VERSION> -n <SLURM_NAMESPACE> -f <your values...> -f slurm-values/ssh-ca-v8.yaml
-```
-- **Login pods:** on 8.x the login StatefulSet uses `updateStrategy: OnDelete`, so login pods **don't restart on their own**. Delete them after the upgrade; this disconnects active login sessions, so plan it with users:
-  ```bash
-  kubectl delete pod -n <SLURM_NAMESPACE> <LOGIN_POD>
-  ```
-  On 7.x the login StatefulSet renders with `RollingUpdate`, so login pods may restart automatically.
-- **Compute pods** restart on their own the first time, because the new volume changes their pod spec. Idle nodes restart in phases; busy nodes restart when their jobs finish.
-
-A pod that hasn't restarted may still run with its old sshd settings, so always verify with `sshd -T` on restarted pods (step 5).
-
-### 5. Verify
-On a **restarted** login pod (container `sshd`) and compute pod (container `slurmd`):
-```bash
-kubectl exec -n <SLURM_NAMESPACE> <LOGIN_POD> -c sshd -- bash -c \
-  'sshd -T | grep -E "^(authorizedkeysfile|trustedusercakeys|passwordauthentication|pubkeyauthentication) "'
-# Expected:
-# pubkeyauthentication yes
-# passwordauthentication no
-# trustedusercakeys /etc/ssh/trusted-user-ca/user_ca.pub
-# authorizedkeysfile none
-
-kubectl exec -n <SLURM_NAMESPACE> <LOGIN_POD> -c sshd -- ls /etc/nsscache
-# Expected: group.cache  passwd.cache  shadow.cache   (no sshkey.cache)
-
-# Same checks on a compute pod: a replaced compute.volumes list drops the CA file here first
-kubectl exec -n <SLURM_NAMESPACE> <COMPUTE_POD> -c slurmd -- bash -c \
-  'sshd -T | grep -E "^(authorizedkeysfile|trustedusercakeys) "; ls /etc/ssh/trusted-user-ca/ /etc/nsscache'
-# Expected: the same two settings as on login, user_ca.pub present, no sshkey.cache
-```
-Then log in with a certificate, and confirm a plain key is rejected. The sshd log names the CA that signed each accepted certificate:
-```bash
-kubectl logs -n <SLURM_NAMESPACE> <LOGIN_POD> -c sshd | grep -E "Accepted|Certificate invalid"
-# Accepted publickey for <user> ... ED25519-CERT SHA256:... ID <key-id> (serial 0) CA ED25519 SHA256:<ca-fingerprint>
-```
-
-## Using it (users)
-Most CA products give users a single login command that signs them in with SSO, issues a certificate and loads it into the SSH agent; after that, plain `ssh` works. With `ssh-keygen` (for testing), the steps are:
-
-```bash
-# Once per user: a key pair (can be reused; the certificate is what expires)
+# user: create a key (once)
 ssh-keygen -t ed25519 -f ~/.ssh/sunk
 
-# CA side: sign the user's public key for 8 hours, principal = cluster username
-ssh-keygen -s <CA_PRIVATE_KEY> -I "<KEY_ID>" -n "<CLUSTER_USERNAME>" -V -5m:+8h ~/.ssh/sunk.pub
-#   writes ~/.ssh/sunk-cert.pub; -V -5m allows for small clock differences
-ssh-keygen -L -f ~/.ssh/sunk-cert.pub          # check principals, validity and signing CA
+# CA: sign it for 8 hours for the user's cluster username
+ssh-keygen -s user_ca -I "<KEY_ID>" -n "<CLUSTER_USERNAME>" -V -5m:+8h ~/.ssh/sunk.pub
+#   creates ~/.ssh/sunk-cert.pub
 
-# Log in (ssh uses sunk-cert.pub automatically when it sits next to the key)
+# user: log in
 ssh -i ~/.ssh/sunk <CLUSTER_USERNAME>@<LOGIN_HOST>
 ```
+Logging in with a certificate should work, and logging in with an old key should be rejected.
 
-Optional `~/.ssh/config` entries (reach compute nodes through the login node with ProxyJump, without forwarding your agent):
-```
-Host sunk-login
-  HostName <LOGIN_HOST>
-  User <CLUSTER_USERNAME>
-  IdentityFile ~/.ssh/sunk
-  CertificateFile ~/.ssh/sunk-cert.pub
-
-Host <COMPUTE_NODE>
-  User <CLUSTER_USERNAME>
-  IdentityFile ~/.ssh/sunk
-  CertificateFile ~/.ssh/sunk-cert.pub
-  ProxyJump sunk-login
-```
-
-- **File transfer:** `scp`, `sftp` and `rsync` work with the certificate like any SSH key.
-- **Login → compute:** with `AuthorizedKeysFile none`, keys in `~/.ssh/authorized_keys` no longer work between nodes. Two ways in:
-  - **From your workstation with ProxyJump** (preferred; your key never leaves it): use the `~/.ssh/config` entries above (`ssh <COMPUTE_NODE>`), or load the certificate into your agent (`ssh-add ~/.ssh/sunk`) and run `ssh -J <CLUSTER_USERNAME>@<LOGIN_HOST> <CLUSTER_USERNAME>@<COMPUTE_NODE>`. A `-i` on the command line isn't used for the jump to the login node, so `ssh -J` with only `-i` is rejected there.
-  - **From a login shell with agent forwarding:** `ssh-add ~/.ssh/sunk` (loads the key and certificate), `ssh -A <CLUSTER_USERNAME>@<LOGIN_HOST>`, then `ssh <COMPUTE_NODE>`. Agent forwarding is enabled by default in SUNK. While you're connected, root and sudo users on the shared login pod could use your forwarded agent; forward it only to the login host, and consider `ssh-add -c` to confirm each use.
-- **Expiry:** an open session keeps running after its certificate expires (OpenSSH checks certificates only at login). New logins need a new certificate.
-- **sudo:** unchanged; users in your nsscache sudo groups keep sudo.
-
-## Rotating the CA
-1. Append the new CA public key as a new line **below** the current one and update the ConfigMap:
-   ```bash
-   kubectl create configmap ssh-user-ca -n <SLURM_NAMESPACE> --from-file=user_ca.pub=user_ca.pub \
-     --dry-run=client -o yaml | kubectl apply -f -
-   ```
-2. Wait for the change to reach the pods. No restart is needed; the kubelet refreshes mounted ConfigMaps on its sync period, typically within 2 minutes (20 seconds to 1.5 minutes in testing), with no guaranteed deadline. Confirm on the login pod and a compute pod before relying on it:
-   ```bash
-   kubectl exec -n <SLURM_NAMESPACE> <LOGIN_POD> -c sshd -- cat /etc/ssh/trusted-user-ca/user_ca.pub
-   ```
-3. Move users to certificates from the new CA.
-4. Remove the old CA line the same way. New logins with its certificates are rejected once the update reaches each pod; check the file on the pods as in step 2.
-
-## Revoking access
-None of these end sessions that are already open; they only stop **new** logins. To cut someone off completely, also end their sessions and jobs (for example `pkill -u <CLUSTER_USERNAME>` on the login and compute pods, and `scancel -u <CLUSTER_USERNAME>`).
-- **Short certificate lifetimes** are the main control: an issued certificate can't be withdrawn on its own, so keep lifetimes short (hours, not weeks) and stop issuing to the user in the CA.
-- **Remove the user from the SCIM groups** that your nsscache configuration syncs. Their account disappears from the pods after the next nsscache sync, not immediately, and only if those groups decide who gets an account. Confirm with `getent passwd <CLUSTER_USERNAME>` on the pods. (Not exercised in the tests below.)
-- **A compromised CA:** remove its line from the ConfigMap. New logins with certificates it signed are rejected once the update reaches each pod (typically within 2 minutes, no guaranteed deadline); confirm the file on the pods.
-- Per-certificate revocation lists (sshd `RevokedKeys`) are not configured by this reference.
+## Day-to-day
+- **Compute nodes:** jump through the login node from your laptop: `ssh-add ~/.ssh/sunk` then `ssh -J <CLUSTER_USERNAME>@<LOGIN_HOST> <CLUSTER_USERNAME>@<COMPUTE_NODE>`.
+- **scp / sftp / rsync / sudo** work as before.
+- **Expired certificate:** open sessions keep running; new logins need a new certificate.
+- **Remove access:** stop issuing certificates to the user and keep lifetimes short (hours). Already-issued certificates work until they expire.
+- **Rotate the CA:** add the new key as a new line **below** the old one in `user_ca.pub`, re-apply the ConfigMap, move users over, then remove the old line. No restart; changes reach the pods within about 2 minutes.
+  ```bash
+  kubectl create configmap ssh-user-ca -n <SLURM_NAMESPACE> --from-file=user_ca.pub=user_ca.pub \
+    --dry-run=client -o yaml | kubectl apply -f -
+  ```
 
 ## Rolling back
-Run `helm upgrade` with your values and the same `--version <CHART_VERSION>`, **without** the overlay, then delete the login pods (compute pods restart on their own). sshd returns to its defaults, `sshkey.cache` comes back, and Console keys and `~/.ssh/authorized_keys` work again. Delete the ConfigMap only **after** no pod mounts it any more.
+Run the same `helm upgrade` **without** the overlay, then delete the login pod. Console keys work again. Delete the ConfigMap afterwards.
 
 ## Troubleshooting
-| Symptom | Likely cause | Fix |
-|---|---|---|
-| Every certificate is rejected (`Permission denied (publickey)`), nothing obvious in the sshd log | An invalid line **above** the CA in `user_ca.pub`, or the `<CA_PUBLIC_KEY>` placeholder left in the ConfigMap | Check `kubectl get configmap ssh-user-ca -n <SLURM_NAMESPACE> -o yaml`: every line must start with a key type (`ssh-ed25519`, `ecdsa-sha2-...`, `ssh-rsa`). Remove anything else and re-apply |
-| `Certificate invalid: name is not a listed principal` | The certificate's principal isn't the cluster username | Issue certificates for the SCIM username (for example `jdoe+cw1234`), not the email |
-| `Certificate invalid: expired`, or not yet valid | Expired certificate or clock skew | Issue a new certificate; backdate the start a few minutes (`-V -5m:...`) |
-| Certificate rejected, no `Certificate invalid` line | Signed by a CA that isn't in `user_ca.pub` | Check `ssh-keygen -L -f <cert>` "Signing CA" against the CA fingerprints in the ConfigMap |
-| Login pod stuck in `Init`, event `FailedMount ... configmap "ssh-user-ca" not found` | ConfigMap missing or in the wrong namespace. **No one can log in** | Create the ConfigMap in the SlurmCluster namespace; the pod starts within about 20 seconds |
-| Standing keys still work after the upgrade | The pod hasn't restarted (login pods on 8.x need a manual delete) | Delete the login pod; check `sshd -T` |
-| Certificates work on login but not on compute | Compute pods have no CA mount (for example your own `compute.volumes` list replaced the overlay's) | Add the `ssh-user-ca` volume and mount to your compute lists |
-| `helm upgrade` fails: `maps ... must be of type string` | List form of `maps` on chart 8.x | Use `maps: "passwd,shadow,group"` on 8.x (list form only on 7.x) |
-| sshd log: `AuthorizedKeysCommand /usr/local/share/nsscache-authorized-keys-command.py <user> failed, status 2` | Expected: SUNK still runs its nsscache key lookup, which finds no key cache | Harmless; sshd continues with certificate authentication |
-| Multi-node jobs fail to start their remote processes (`Permission denied (publickey)` from inside a job) | The job's launcher uses SSH between compute nodes | Launch with `srun` / Slurm-native launchers instead of SSH (see [Before you start](#before-you-start)) |
-| `ssh` from login to compute is rejected | No agent forwarding, or the agent doesn't hold the certificate | Use ProxyJump from your workstation (`ssh -J`), or `ssh-add` the key and connect with `ssh -A` |
+| Symptom | Fix |
+|---|---|
+| Every certificate rejected | A bad line at the top of `user_ca.pub`. Check `kubectl get configmap ssh-user-ca -n <SLURM_NAMESPACE> -o yaml`: every line must start with the key type |
+| `name is not a listed principal` | Certificate uses the email; sign it for the cluster username (`jdoe+cw1234`) |
+| `Certificate invalid: expired` | Issue a new certificate |
+| Login pod stuck in `Init` (`configmap "ssh-user-ca" not found`) | Create the ConfigMap (step 2) in the Slurm namespace |
+| Old keys still work | Login pod wasn't restarted (step 4) |
+| Works on login, not on compute | Your own `compute.volumes` list replaced the overlay's; add the `ssh-user-ca` entries to it |
+| `helm upgrade`: `maps ... must be of type string` | You used the 7.x overlay on chart 8.x; use `ssh-ca-v8.yaml` |
+| sshd log: `AuthorizedKeysCommand ... failed, status 2` | Harmless |
 
-## Test results
-CKS cluster, SUNK 8.3.0, a test CA created with `ssh-keygen`, SCIM users through nsscache.
-
-| Case | Login | Compute |
-|---|---|---|
-| Console/SCIM key | REJECTED | - |
-| Standing key in `~/.ssh/authorized_keys` | REJECTED | REJECTED |
-| Valid certificate (correct principal, 1 hour) | ACCEPTED | ACCEPTED |
-| Expired certificate | REJECTED (`Certificate invalid: expired`) | REJECTED |
-| Certificate for a different principal | REJECTED (`name is not a listed principal`) | - |
-| Certificate from an untrusted CA | REJECTED | REJECTED |
-| Second CA added to the ConfigMap, no restart | ACCEPTED after about 20 s | CA file updated |
-| Second CA removed again | REJECTED after about 1 minute | CA file updated |
-| Login → compute with an agent-forwarded certificate | ACCEPTED | - |
-| Workstation → compute with ProxyJump (`~/.ssh/config` entries, or `ssh -J` with the certificate in the agent) | - | ACCEPTED |
-| `sudo`, `scp`, `sftp`, `rsync` with a certificate | WORK | - |
-| Certificate expires during an open session | session continues; new login REJECTED | - |
-| Invalid line **above** the CA in the file | ALL certificates REJECTED | - |
-| Invalid line **below** the CA in the file | valid certificate ACCEPTED | - |
-| ConfigMap missing when the login pod starts | login pod stuck in `Init` (FailedMount) until it's created | - |
-| Roll back (overlay removed, login pod deleted) | Console and `authorized_keys` keys work again | - |
-
-`sshd -T` before and after (login and compute were identical):
-```text
-# Before
-pubkeyauthentication yes
-passwordauthentication no
-trustedusercakeys none
-authorizedkeyscommand /usr/local/share/nsscache-authorized-keys-command.py
-authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2
-/etc/nsscache: group.cache passwd.cache shadow.cache sshkey.cache
-
-# After
-pubkeyauthentication yes
-passwordauthentication no
-trustedusercakeys /etc/ssh/trusted-user-ca/user_ca.pub
-authorizedkeyscommand /usr/local/share/nsscache-authorized-keys-command.py
-authorizedkeysfile none
-/etc/nsscache: group.cache passwd.cache shadow.cache
-```
-
-## Versions
-| slurm chart | `nsscache...maps` | Login volumes | `login.sshdConfig` default | Login pods after upgrade | Status |
-|---|---|---|---|---|---|
-| 8.x | string `"passwd,shadow,group"` | `login.common.pod.volumes` / `volumeMounts` | empty | not restarted (`OnDelete`), delete by hand | tested on 8.3.0 |
-| 7.x | list `[passwd, shadow, group]` | `login.volumes` / `login.volumeMounts` | string with `PasswordAuthentication no` and `AllowAgentForwarding yes` (restated in the overlay) | `RollingUpdate` | render-verified on 7.4.1, not deployed |
-
-Always render the overlay against your exact chart version (`helm template` and `--dry-run=server`) before applying.
+## Test results (SUNK 8.3.0 on CKS)
+| Case | Result |
+|---|---|
+| Valid certificate, login and compute | ✅ accepted |
+| Console key / `authorized_keys` key | ❌ rejected |
+| Expired, wrong username, or untrusted CA | ❌ rejected |
+| Add / remove a CA, no restart | took effect in ~20 s / ~1 min |
+| ProxyJump to compute, agent forwarding, sudo, scp, sftp, rsync | ✅ work |
+| Certificate expires during a session | session continues, new login rejected |
+| Bad line at the top of the CA file | ❌ all logins rejected |
+| ConfigMap missing | login pod can't start until it's created |
+| Rollback | Console keys work again |
 
 ## Limitations
-- **`srun` from a certificate session was not verified.** SSH certificates only change sshd; Slurm jobs use Slurm's own authentication (munge), not SSH. The test cluster's job steps failed for an unrelated reason, so an end-to-end job run from a certificate session wasn't captured.
-- **slurm chart 7.x** values are render-verified only.
-- **SUNK Self-Service** isn't covered: its controller manages the SlurmCluster's sshd config, nsscache config and login volumes, so these chart values don't apply there.
-- **Host agents from CA vendors** that manage Linux users, groups or sudo don't run in SUNK pods and conflict with nsscache user provisioning; only the CA's certificates are used.
-- **Customer-managed.** CoreWeave doesn't run or support the customer's CA or IdP.
-- No personal `~/.ssh/authorized_keys`: interactive SSH between nodes must use the certificate through ProxyJump (preferred) or agent forwarding, and jobs that `ssh` between nodes must move to Slurm-native launch (see [Before you start](#before-you-start)).
-
-## References
-- OpenSSH [`sshd_config`: TrustedUserCAKeys](https://man.openbsd.org/sshd_config#TrustedUserCAKeys) and [AuthorizedKeysFile](https://man.openbsd.org/sshd_config#AuthorizedKeysFile)
-- OpenSSH [`ssh-keygen`: CERTIFICATES](https://man.openbsd.org/ssh-keygen#CERTIFICATES)
-- Kubernetes [Mounted ConfigMaps are updated automatically](https://kubernetes.io/docs/concepts/configuration/configmap/#mounted-configmaps-are-updated-automatically)
-- This controls how users authenticate. To also limit who can reach port 22 (an IP allow-list, private access or a tailnet), combine it with a network-level restriction on the login Service.
-
-## Values to fill in
-| Placeholder | Where | What to put |
-|---|---|---|
-| `<CA_PUBLIC_KEY>` | `manifests/ssh-user-ca-configmap.yaml` | Your CA's public key, one per line |
-| `<SLURM_NAMESPACE>` | commands | Namespace of your SlurmCluster (often `tenant-slurm`) |
-| `<RELEASE>`, `<CHART_VERSION>` | `helm` commands | Your slurm release name and its installed chart version, from `helm list -n <SLURM_NAMESPACE>` |
-| `<slurm chart>`, `<your values...>` | `helm` commands | Your slurm chart reference (for example `oci://sunk.cwcr.io/charts/slurm`) and all of your existing `-f` files |
-| `<LOGIN_POD>`, `<COMPUTE_POD>`, `<LOGIN_HOST>`, `<COMPUTE_NODE>` | verify / usage | Login pod name, a compute (slurmd) pod name, login Service address or DNS name, a compute node hostname as resolvable from the login node |
-| `<CLUSTER_USERNAME>` | certificates, ssh | The user's SCIM POSIX username, for example `jdoe+cw1234` |
-| `<CA_PRIVATE_KEY>`, `<KEY_ID>` | test signing only | Your test CA key and a label that appears in sshd logs |
+- `srun` from a certificate session wasn't verified (unrelated job error on the test cluster). Slurm jobs use munge, not SSH.
+- Chart 7.x overlay is render-verified only.
+- SUNK Self-Service isn't covered.
+- You run and support your own CA; CoreWeave doesn't.
+- This controls *how* users log in. To also limit *who can reach* port 22, combine it with a network restriction on the login Service.
