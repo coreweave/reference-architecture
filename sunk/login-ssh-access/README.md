@@ -52,6 +52,8 @@ Then list that IP. Proxy egress IPs are shared with other tenants of the proxy a
 
 ## Option B: Tailscale
 
+Steps 1–3 set up the Tailscale operator on CKS. They summarize [Deploy the Tailscale Kubernetes Operator](https://docs.coreweave.com/products/cks/auth-access/tailscale-operator) as tested here; follow that doc if anything differs, or for Terraform and troubleshooting. If the operator is already installed in the cluster, skip to step 4.
+
 ### 1. Tailnet policy
 Merge the entries from `tailscale/policy.hujson` into the existing tailnet policy (Access controls). Keep `100.64.0.0/13` as is; it's the required value, not an example. A tailnet has one policy file; these entries only add tags and a `nodeAttrs` rule scoped to the new tags, so existing devices and rules are unaffected.
 
