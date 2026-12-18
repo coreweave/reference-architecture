@@ -73,10 +73,59 @@ ssh-keygen -t ed25519 -f ~/.ssh/sunk
 ssh-keygen -s user_ca -I "<KEY_ID>" -n "<CLUSTER_USERNAME>" -V -5m:+8h ~/.ssh/sunk.pub
 #   creates ~/.ssh/sunk-cert.pub
 
-# user: log in
+# check the certificate
+ssh-keygen -L -f ~/.ssh/sunk-cert.pub
+```
+Example output:
+```text
+/home/jdoe/.ssh/sunk-cert.pub:
+        Type: ssh-ed25519-cert-v01@openssh.com user certificate
+        Signing CA: ED25519 SHA256:... (using ssh-ed25519)
+        Key ID: "jdoe"
+        Valid: from 2026-12-18T11:29:08 to 2026-12-18T19:34:08
+        Principals:
+                jdoe+cw1234
+```
+`Principals` must be the cluster username. Then log in:
+```bash
 ssh -i ~/.ssh/sunk <CLUSTER_USERNAME>@<LOGIN_HOST>
 ```
-Logging in with a certificate should work, and logging in with an old key should be rejected.
+
+### Step 6: Check it worked
+sshd settings on the login pod:
+```bash
+kubectl exec -n <SLURM_NAMESPACE> <LOGIN_POD> -c sshd -- bash -c \
+  'sshd -T | grep -E "^(authorizedkeysfile|trustedusercakeys|passwordauthentication|pubkeyauthentication) "; ls /etc/nsscache'
+```
+Expected output (an `Unable to load host key ... dsa_key` line above it is harmless):
+```text
+pubkeyauthentication yes
+passwordauthentication no
+trustedusercakeys /etc/ssh/trusted-user-ca/user_ca.pub
+authorizedkeysfile none
+group.cache
+passwd.cache
+shadow.cache
+```
+On a compute pod, run the same with `-c slurmd` instead of `-c sshd`.
+
+Logins from our test cluster after the change:
+```text
+valid certificate:                 OK logged in as jdoe+cw1234 on slurm-login-0
+expired certificate:               jdoe+cw1234@<LOGIN_HOST>: Permission denied (publickey).
+certificate for wrong username:    jdoe+cw1234@<LOGIN_HOST>: Permission denied (publickey).
+untrusted CA:                      jdoe+cw1234@<LOGIN_HOST>: Permission denied (publickey).
+old key (authorized_keys):         jdoe+cw1234@<LOGIN_HOST>: Permission denied (publickey).
+compute via ProxyJump:             OK logged in as jdoe+cw1234 on slurm-cpu-001
+```
+The login pod's sshd log shows which CA signed each accepted certificate:
+```bash
+kubectl logs -n <SLURM_NAMESPACE> <LOGIN_POD> -c sshd | grep -E "Accepted|Certificate invalid"
+```
+```text
+Accepted publickey for jdoe+cw1234 from 10.0.0.10 port 64661 ssh2: ED25519-CERT SHA256:... ID jdoe (serial 0) CA ED25519 SHA256:...
+Certificate invalid: expired
+```
 
 ## Day-to-day
 - **Compute nodes:** jump through the login node from your laptop: `ssh-add ~/.ssh/sunk` then `ssh -J <CLUSTER_USERNAME>@<LOGIN_HOST> <CLUSTER_USERNAME>@<COMPUTE_NODE>`.
