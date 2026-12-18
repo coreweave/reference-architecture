@@ -1,0 +1,45 @@
+# SSH certificate login for SUNK slurm chart v8.x (tested on 8.3.0).
+# Layer on top of your existing values; pass it as the LAST -f, together with all your other -f files.
+# Prerequisite: ConfigMap ssh-user-ca exists in the SlurmCluster namespace (manifests/ssh-user-ca-configmap.yaml).
+#
+# Lists are replaced, not merged, by Helm. If your values already set compute.volumes,
+# compute.volumeMounts, login.common.pod.volumes or login.common.pod.volumeMounts,
+# add the ssh-user-ca entries to YOUR lists instead of using the lists below.
+# login.sshdConfig maps are MERGED with your values (this overlay wins for the keys it sets):
+# make sure none of your other directives undo certificate-only login. A string value is replaced.
+nsscache:
+  nsscacheConfig:
+    default:
+      # Drop sshkey so Console-uploaded keys are never fetched or mounted.
+      # Must be a comma-separated STRING on v8.x: the SlurmCluster CRD rejects a list
+      # ("must be of type string"), even though the chart's own docs describe a list.
+      maps: "passwd,shadow,group"
+
+login:
+  # Rendered into one sshd drop-in shared by login AND compute pods.
+  sshdConfig:
+    PasswordAuthentication: "no"
+    PubkeyAuthentication: "yes"
+    AuthorizedKeysFile: "none"                                  # ignore ~/.ssh/authorized_keys
+    TrustedUserCAKeys: "/etc/ssh/trusted-user-ca/user_ca.pub"   # accept certs signed by these CAs
+  common:
+    pod:
+      volumes:
+        - name: ssh-user-ca
+          configMap:
+            name: ssh-user-ca
+      volumeMounts:
+        - name: ssh-user-ca
+          mountPath: /etc/ssh/trusted-user-ca   # directory mount (no subPath) so CA updates apply without restarts
+          readOnly: true
+
+# Compute pods use the same sshd drop-in, so they need the CA file too.
+compute:
+  volumes:
+    - name: ssh-user-ca
+      configMap:
+        name: ssh-user-ca
+  volumeMounts:
+    - name: ssh-user-ca
+      mountPath: /etc/ssh/trusted-user-ca
+      readOnly: true
