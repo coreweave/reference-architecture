@@ -1,0 +1,17 @@
+# Option A: public login Service, restricted to client IP ranges.
+# Requires the SUNK slurm chart v8.3.0 or later.
+# OVERLAY ONLY, not a complete values file: pass it as the last -f after all of your existing
+# slurm values. Used on its own, helm upgrade resets the rest of the release to chart defaults.
+login:
+  common:
+    service:
+      annotations:
+        service.beta.kubernetes.io/coreweave-load-balancer-type: public
+        service.beta.kubernetes.io/coreweave-load-balancer-ip-families: ipv4
+      # REQUIRED: replace the placeholders with the IPv4 CIDRs allowed to SSH in,
+      # e.g. office or VPN/proxy egress ranges and CI runners. Use /32 for one address.
+      # Use the source IP the login node sees (echo $SSH_CONNECTION), not curl ifconfig.me; see README.
+      # An invalid entry (such as an unreplaced placeholder) blocks login Service updates.
+      loadBalancerSourceRanges:
+        - "<CLIENT_EGRESS_CIDR_1>"
+        - "<CLIENT_EGRESS_CIDR_2>"
