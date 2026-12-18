@@ -7,5 +7,6 @@ login:
     service:
       annotations:
         tailscale.com/expose: "true"
-        # %s becomes the login user or group name, made DNS-safe.
+        # %s becomes the login user or group name, made DNS-safe (slurm chart v8.1.0+).
+        # On older charts set the full name, e.g. "slurm-login-slurm-users".
         tailscale.com/hostname: "slurm-login-%s"

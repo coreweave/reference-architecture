@@ -7,18 +7,20 @@ Limit who can reach SSH on SUNK login nodes. By default customers often expose t
 
 This controls network reachability only; sshd still authenticates users (SCIM-provisioned keys).
 
+**Scope:** SUNK Standard (Helm-managed slurm chart). SUNK Self-Service manages the login Service itself, so these values don't apply there.
+
 | | Option A: allow-list | Option B: Tailscale | Option C: private (DX / VPC / VPN) |
 |---|---|---|---|
 | Who can connect | Clients whose source IP is in the list | Devices on the customer's tailnet, per its policy | Clients on a network routed to the cluster's VPC |
 | Public IP | Yes | No | No |
 | Customer runs | Nothing extra; needs stable egress IPs | A tailnet and the Tailscale operator | Direct Connect, a VPC connection or a VPN |
-| SUNK version | slurm chart v8.3.0+ | any | any |
+| SUNK version | slurm chart v8.3.0+ | any (see note in step 4 for charts before v8.1.0) | any |
 | Tested here | Yes | Yes | No |
 
 Tested with: SUNK operator and slurm chart 8.3.0, CKS (Kubernetes 1.37), Tailscale operator chart 1.106.6.
 
 ## Pre-Reqs
-- A CKS cluster with SUNK installed and users provisioned through SCIM (each user has an SSH key on their CoreWeave profile).
+- A CKS cluster with SUNK Standard (Helm) installed and users provisioned through SCIM (each user has an SSH key on their CoreWeave profile).
 - Your existing slurm values files. The overlays in `slurm-values/` only set the login Service and must be passed **last**, together with all of your other `-f` files.
 - Option B: admin rights on the tailnet (Owner, Admin or Network admin).
 
@@ -96,7 +98,12 @@ helm upgrade slurm <slurm chart> -n tenant-slurm -f <your values...> -f slurm-va
 ```
 If your existing values set the `coreweave-load-balancer-type: public` annotation, remove it there: annotation maps merge across `-f` files, so this overlay can't remove it.
 
+> [!NOTE]
+> **slurm chart before v8.1.0:** the `%s` in `tailscale.com/hostname` isn't filled in. Set the full name instead, for example `tailscale.com/hostname: "slurm-login-slurm-users"`.
+
 The operator creates one proxy pod per login Service in the `tailscale` namespace and one tailnet device per Service, for example `slurm-login-slurm-users` for a group login pod, or `slurm-login-jdoe-cw1234` for user `jdoe+cw1234` with per-user login pods (per-user naming was not part of this test). In testing, the device appeared and SSH worked within about 10 seconds of the `helm upgrade`.
+
+**Per-user login pods:** each user gets their own login Service, so with many users you get many Services: one tailnet device and proxy pod each with Tailscale, or one public IP each with the allow-list. Plan for the device count (tailnet plan limits) and the per-Service cleanup when users are removed.
 
 ### Verify (from a device on the tailnet)
 ```bash
@@ -128,10 +135,18 @@ With Tailscale's default allow-all grant, any device on the tailnet can reach th
 Not tested in this reference. Leave out the `coreweave-load-balancer-type: public` annotation (private is the CKS default) and reach the login Service over Direct Connect, a connected VPC or a VPN.
 
 ## Switching between options
-Swap the overlay and run `helm upgrade` again. SUNK tracks the annotations it manages (`sunk.coreweave.com/managed-service-annotations`) and removes them from the live Service when they disappear from values:
-- Tailscale -> allow-list: the operator deletes the proxy pod and removes the device from the tailnet. The operator can stay installed.
+Swap the overlay and run `helm upgrade` again. On slurm chart v8.3.0+, SUNK tracks the annotations it manages (`sunk.coreweave.com/managed-service-annotations`) and removes them from the live Service when they disappear from values:
 - Public -> Tailscale: the public IP is released **immediately**, even if the operator isn't installed yet.
-- Tailscale -> allow-list: the login Service gets a public IP again, which may be a different address than before.
+- Tailscale -> allow-list: the operator deletes the proxy pod and removes the device from the tailnet (the operator can stay installed). The login Service gets a public IP again, which may be a different address than before.
+
+**slurm chart v8.2.0 and earlier** don't remove old annotations from the Service. After the `helm upgrade`, remove the ones from the previous option by hand on each login Service, for example when leaving Tailscale:
+```bash
+kubectl annotate svc -n tenant-slurm <LOGIN_SERVICE> tailscale.com/expose- tailscale.com/hostname-
+```
+or when leaving the public IP:
+```bash
+kubectl annotate svc -n tenant-slurm <LOGIN_SERVICE> service.beta.kubernetes.io/coreweave-load-balancer-type-
+```
 
 ## References
 - [Restrict access by source IP](https://docs.coreweave.com/products/networking/ingress-service/expose-service-dns#restrict-access-by-source-ip)
@@ -146,4 +161,5 @@ Swap the overlay and run `helm upgrade` again. SUNK tracks the annotations it ma
 | `<CLUSTER_ID>` | Trust credential issuer | From `kubectl get --raw /.well-known/openid-configuration \| jq -r .issuer` |
 | `CLIENT_ID` | Operator `helm upgrade --install` (step 3) | Client ID of the Tailscale trust credential |
 | `<slurm chart>`, `<your values...>` | `helm upgrade` commands | Your slurm chart reference and all of your existing `-f` files |
+| `<LOGIN_SERVICE>` | Switching (chart v8.2.0 and earlier) | Login Service name, from `kubectl get svc -n tenant-slurm \| grep login` |
 | `<user>`, `<login-ip>`, `slurm-login-<group-or-user>` | Verify steps | Your SCIM username, the login Service IP, the tailnet device name |
