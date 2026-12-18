@@ -40,18 +40,18 @@ ssh-keygen -t ed25519 -f user_ca -C "sunk-user-ca"
 
 ### Step 2: Create the ConfigMap
 ```bash
-kubectl create configmap ssh-user-ca -n <SLURM_NAMESPACE> --from-file=user_ca.pub=user_ca.pub
+kubectl create configmap ssh-user-ca -n tenant-slurm --from-file=user_ca.pub=user_ca.pub
 ```
 Do this **before** step 3: pods that mount it can't start without it.
 
 ### Step 3: Apply the slurm values
 Find your release and chart version, and use the **same version** so you don't also upgrade Slurm:
 ```bash
-helm list -n <SLURM_NAMESPACE>     # CHART column, e.g. slurm-8.3.0 -> 8.3.0
+helm list -n tenant-slurm     # CHART column, e.g. slurm-8.3.0 -> 8.3.0
 ```
 Add the overlay **last**, after all your existing values files:
 ```bash
-helm upgrade <RELEASE> oci://sunk.cwcr.io/charts/slurm --version <CHART_VERSION> -n <SLURM_NAMESPACE> \
+helm upgrade <RELEASE> oci://sunk.cwcr.io/charts/slurm --version <CHART_VERSION> -n tenant-slurm \
   -f <your values files...> \
   -f slurm-values/ssh-ca-v8.yaml          # use ssh-ca-v7.yaml on chart 7.x
 ```
@@ -61,7 +61,7 @@ helm upgrade <RELEASE> oci://sunk.cwcr.io/charts/slurm --version <CHART_VERSION>
 ### Step 4: Restart the login pod
 Compute pods restart on their own. Login pods on 8.x don't, so delete them (this disconnects current login sessions):
 ```bash
-kubectl delete pod -n <SLURM_NAMESPACE> <LOGIN_POD>
+kubectl delete pod -n tenant-slurm <LOGIN_POD>
 ```
 
 ### Step 5: Issue a certificate and log in
@@ -100,7 +100,7 @@ ssh -i ~/.ssh/sunk jdoe+cw1234@<LOGIN_HOST>
 ### Step 6: Check it worked
 sshd settings on the login pod:
 ```bash
-kubectl exec -n <SLURM_NAMESPACE> <LOGIN_POD> -c sshd -- bash -c \
+kubectl exec -n tenant-slurm <LOGIN_POD> -c sshd -- bash -c \
   'sshd -T | grep -E "^(authorizedkeysfile|trustedusercakeys|passwordauthentication|pubkeyauthentication) "; ls /etc/nsscache'
 ```
 Expected output (an `Unable to load host key ... dsa_key` line above it is harmless):
@@ -126,7 +126,7 @@ compute via ProxyJump:             OK logged in as jdoe+cw1234 on slurm-cpu-001
 ```
 The login pod's sshd log shows which CA signed each accepted certificate:
 ```bash
-kubectl logs -n <SLURM_NAMESPACE> <LOGIN_POD> -c sshd | grep -E "Accepted|Certificate invalid"
+kubectl logs -n tenant-slurm <LOGIN_POD> -c sshd | grep -E "Accepted|Certificate invalid"
 ```
 ```text
 Accepted publickey for jdoe+cw1234 from 10.0.0.10 port 64661 ssh2: ED25519-CERT SHA256:... ID jdoe@company.com (serial 0) CA ED25519 SHA256:...
@@ -140,7 +140,7 @@ Certificate invalid: expired
 - **Remove access:** stop issuing certificates to the user and keep lifetimes short (hours). Already-issued certificates work until they expire.
 - **Rotate the CA:** add the new key as a new line **below** the old one in `user_ca.pub`, re-apply the ConfigMap, move users over, then remove the old line. No restart; changes reach the pods within about 2 minutes.
   ```bash
-  kubectl create configmap ssh-user-ca -n <SLURM_NAMESPACE> --from-file=user_ca.pub=user_ca.pub \
+  kubectl create configmap ssh-user-ca -n tenant-slurm --from-file=user_ca.pub=user_ca.pub \
     --dry-run=client -o yaml | kubectl apply -f -
   ```
 
@@ -150,10 +150,10 @@ Run the same `helm upgrade` **without** the overlay, then delete the login pod. 
 ## Troubleshooting
 | Symptom | Fix |
 |---|---|
-| Every certificate rejected | A bad line at the top of `user_ca.pub`. Check `kubectl get configmap ssh-user-ca -n <SLURM_NAMESPACE> -o yaml`: every line must start with the key type |
+| Every certificate rejected | A bad line at the top of `user_ca.pub`. Check `kubectl get configmap ssh-user-ca -n tenant-slurm -o yaml`: every line must start with the key type |
 | `name is not a listed principal` | Certificate uses the email; sign it for the cluster username (`jdoe+cw1234`) |
 | `Certificate invalid: expired` | Issue a new certificate |
-| Login pod stuck in `Init` (`configmap "ssh-user-ca" not found`) | Create the ConfigMap (step 2) in the Slurm namespace |
+| Login pod stuck in `Init` (`configmap "ssh-user-ca" not found`) | Create the ConfigMap (step 2) in `tenant-slurm` |
 | Old keys still work | Login pod wasn't restarted (step 4) |
 | Works on login, not on compute | Your own `compute.volumes` list replaced the overlay's; add the `ssh-user-ca` entries to it |
 | `helm upgrade`: `maps ... must be of type string` | You used the 7.x overlay on chart 8.x; use `ssh-ca-v8.yaml` |
