@@ -94,7 +94,7 @@ Example output:
 ```
 `Principals` must be the cluster username. Then log in:
 ```bash
-ssh -i ~/.ssh/sunk <CLUSTER_USERNAME>@<LOGIN_HOST>
+ssh -i ~/.ssh/sunk jdoe+cw1234@<LOGIN_HOST>
 ```
 
 ### Step 6: Check it worked
