@@ -46,32 +46,25 @@ Once compute pods restart with these values, Console keys and `~/.ssh/authorized
 
 ## Setup
 
-### 1. Validate the CA public key file
-Put the CA public key(s) in a file, one key per line, each line in the form `<key-type> <base64-key> [comment]` with nothing in front of the key type. If the file came from Windows, remove carriage returns first (`sed -i.bak 's/\r$//' user_ca.pub`). Then check **every** line (run in bash):
+### 1. Get the CA public key file
+**Already have a CA product** (Teleport, Smallstep, Vault, ...): export its **user** CA public key (see your product's docs) and save it as `user_ca.pub`. Some exports add a prefix such as `cert-authority` or `@cert-authority` in front of the key; remove it so each line starts with the key type.
+
+**No CA yet** (testing, or a small team): create one with `ssh-keygen`:
 ```bash
-bad=0; keys=0
-while IFS= read -r line || [ -n "$line" ]; do
-  case "$line" in ''|'#'*) continue ;; esac
-  case "$line" in
-    ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-nistp256\ *|ecdsa-sha2-nistp384\ *|ecdsa-sha2-nistp521\ *|\
-    sk-ssh-ed25519@openssh.com\ *|sk-ecdsa-sha2-nistp256@openssh.com\ *) ;;
-    *) echo "INVALID (must start with a key type): ${line:0:60}"; bad=1; continue ;;
-  esac
-  read -r ktype kdata _ <<< "$line"            # validate only "<key-type> <base64>", like sshd
-  if printf '%s %s\n' "$ktype" "$kdata" | ssh-keygen -l -f - >/dev/null 2>&1; then keys=$((keys+1))
-  else echo "INVALID key: ${line:0:60}"; bad=1; fi
-done < user_ca.pub
-[ "$keys" -gt 0 ] || { echo "INVALID: no CA keys in file"; bad=1; }
-[ "$bad" -eq 0 ] && echo "OK: $keys CA key(s)" || echo "FIX THE FILE BEFORE APPLYING"
+ssh-keygen -t ed25519 -f user_ca -C "sunk-user-ca"
+# user_ca      private key: signs user certificates. Keep it offline or in a secrets manager; never put it in the cluster or git.
+# user_ca.pub  public key:  the only file the cluster needs (next step)
 ```
-Only apply the file when it prints `OK`. RSA CAs must sign with `rsa-sha2-256` or `rsa-sha2-512`: OpenSSH 8.2 and later reject SHA-1 (`ssh-rsa`) certificate signatures by default, so certificates from such a CA are rejected even though the key passes this check. Don't rely on `ssh-keygen -l -f user_ca.pub` alone: it silently skips lines it can't parse and still exits 0, and it also accepts lines with options or host names in front of the key (`restrict ...`, `host.example.com ...`), which the CA file doesn't allow; and if the second field isn't a valid key it may fall back to a later one. sshd **stops reading the file at the first line it can't parse**, so a bad line above the real CA rejects every certificate.
+
+> [!WARNING]
+> **Don't edit or add anything else to this file.** Each line must be just `<key-type> <base64-key> [comment]`. sshd stops reading at the first line it can't parse, so a stray line above the CA (a note, a pasted header, Windows line endings) rejects **every** login, and `ssh-keygen -l` won't flag it. RSA CAs must sign with `rsa-sha2-256` or `rsa-sha2-512` (OpenSSH 8.2+ rejects SHA-1 signatures).
 
 ### 2. Create the ConfigMap (before the values)
 ```bash
 kubectl create configmap ssh-user-ca -n <SLURM_NAMESPACE> --from-file=user_ca.pub=user_ca.pub \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
-The same command updates the ConfigMap later (rotation). Or apply `manifests/ssh-user-ca-configmap.yaml` after replacing `<CA_PUBLIC_KEY>` with your validated key. **Applying it with the placeholder still in it rejects every login**: the pods start normally, but the file holds no valid CA and Console keys are already disabled. Prefer `--from-file` on the file you validated in step 1.
+The same command updates the ConfigMap later (rotation). Or apply `manifests/ssh-user-ca-configmap.yaml` after replacing `<CA_PUBLIC_KEY>` with your CA public key. **Applying it with the placeholder still in it rejects every login**: the pods start normally, but the file holds no valid CA and Console keys are already disabled. Prefer `--from-file` on the file from step 1.
 
 Create it first: login and compute pods that mount it can't start while it's missing (see [Troubleshooting](#troubleshooting)).
 
@@ -176,7 +169,7 @@ Host <COMPUTE_NODE>
 - **sudo:** unchanged; users in your nsscache sudo groups keep sudo.
 
 ## Rotating the CA
-1. Append the new CA public key as a new line **below** the current one, validate the file (step 1), and update the ConfigMap:
+1. Append the new CA public key as a new line **below** the current one and update the ConfigMap:
    ```bash
    kubectl create configmap ssh-user-ca -n <SLURM_NAMESPACE> --from-file=user_ca.pub=user_ca.pub \
      --dry-run=client -o yaml | kubectl apply -f -
@@ -201,7 +194,7 @@ Run `helm upgrade` with your values and the same `--version <CHART_VERSION>`, **
 ## Troubleshooting
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Every certificate is rejected (`Permission denied (publickey)`), nothing obvious in the sshd log | An invalid line **above** the CA in `user_ca.pub`, or the `<CA_PUBLIC_KEY>` placeholder left in the ConfigMap | Validate every line (step 1) and fix the ConfigMap |
+| Every certificate is rejected (`Permission denied (publickey)`), nothing obvious in the sshd log | An invalid line **above** the CA in `user_ca.pub`, or the `<CA_PUBLIC_KEY>` placeholder left in the ConfigMap | Check `kubectl get configmap ssh-user-ca -n <SLURM_NAMESPACE> -o yaml`: every line must start with a key type (`ssh-ed25519`, `ecdsa-sha2-...`, `ssh-rsa`). Remove anything else and re-apply |
 | `Certificate invalid: name is not a listed principal` | The certificate's principal isn't the cluster username | Issue certificates for the SCIM username (for example `jdoe+cw1234`), not the email |
 | `Certificate invalid: expired`, or not yet valid | Expired certificate or clock skew | Issue a new certificate; backdate the start a few minutes (`-V -5m:...`) |
 | Certificate rejected, no `Certificate invalid` line | Signed by a CA that isn't in `user_ca.pub` | Check `ssh-keygen -L -f <cert>` "Signing CA" against the CA fingerprints in the ConfigMap |
