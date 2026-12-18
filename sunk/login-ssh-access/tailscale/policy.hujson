@@ -1,4 +1,5 @@
 // Merge these entries into your existing tailnet policy file (do not replace it).
+// These are the only additions the tested setup needed; existing grants were left as is.
 {
 	"tagOwners": {
 		"tag:k8s-operator": [],
@@ -14,14 +15,5 @@
 			"attr":   ["disable-linux-cgnat-drop-rule"],
 			"ipPool": ["100.64.0.0/13"],
 		},
-	],
-
-	// Example least-privilege access (not part of the tested setup, which used the
-	// default allow-all grant): only group:slurm-users may reach SSH on the login devices.
-	"groups": {
-		"group:slurm-users": ["<USER_1_EMAIL>", "<USER_2_EMAIL>"],   // REQUIRED if you use this grant
-	},
-	"grants": [
-		{"src": ["group:slurm-users"], "dst": ["tag:k8s"], "ip": ["tcp:22"]},
 	],
 }

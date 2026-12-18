@@ -50,7 +50,9 @@ Then list that IP. Proxy egress IPs are shared with other tenants of the proxy a
 ## Option B: Tailscale
 
 ### 1. Tailnet policy
-Merge the entries from `tailscale/policy.hujson` into the existing tailnet policy (Access controls). Keep `100.64.0.0/13` as is; it's the required value, not an example. If you use the example grant, replace `<USER_1_EMAIL>` / `<USER_2_EMAIL>` with your users. A tailnet has one policy file; these entries only add tags and a `nodeAttrs` rule scoped to the new tags, so existing devices and rules are unaffected.
+Merge the entries from `tailscale/policy.hujson` into the existing tailnet policy (Access controls). Keep `100.64.0.0/13` as is; it's the required value, not an example. A tailnet has one policy file; these entries only add tags and a `nodeAttrs` rule scoped to the new tags, so existing devices and rules are unaffected.
+
+Users also need a grant that lets them reach `tag:k8s` on TCP 22. The default allow-all grant already does; if your tailnet restricts access, add a grant for the users or groups who should SSH in.
 
 `disable-linux-cgnat-drop-rule` and `ipPool` are both required on CKS (CKS uses `100.124.0.0/18` internally). The drop-rule change removes Tailscale's spoofed-CGNAT protection, but only on devices tagged `tag:k8s` / `tag:k8s-operator`.
 
@@ -106,7 +108,6 @@ Swap the overlay and run `helm upgrade` again. SUNK tracks the annotations it ma
 | Placeholder | Where | What to put |
 |---|---|---|
 | `<CLIENT_EGRESS_CIDR_1>`, `<CLIENT_EGRESS_CIDR_2>` | `slurm-values/allowlist.yaml` | Client source CIDRs allowed to SSH (Option A). Find them with `echo $SSH_CONNECTION` on the login node |
-| `<USER_1_EMAIL>`, `<USER_2_EMAIL>` | `tailscale/policy.hujson` | Tailnet users allowed to reach the login nodes (only if you use the example grant) |
 | `<CLUSTER_ID>` | Trust credential issuer | From `kubectl get --raw /.well-known/openid-configuration \| jq -r .issuer` |
 | `TS_CLIENT_ID` | `tailscale/install-operator.sh` | Client ID of the Tailscale trust credential |
 | `<slurm chart>`, `<your values...>` | `helm upgrade` commands | Your slurm chart reference and all of your existing `-f` files |
