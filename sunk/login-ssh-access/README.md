@@ -13,7 +13,7 @@ This controls network reachability only; sshd still authenticates users (SCIM-pr
 | Public IP | Yes | No | No |
 | Customer runs | Nothing extra; needs stable egress IPs | A tailnet and the Tailscale operator | Direct Connect, a VPC connection or a VPN |
 | SUNK version | slurm chart v8.3.0+ | any | any |
-| Tested here | Yes | Yes | `kubectl port-forward` only (no DX/VPC on the test cluster) |
+| Tested here | Yes | Yes | No |
 
 Tested with: SUNK operator and slurm chart 8.3.0, CKS (Kubernetes 1.37), Tailscale operator chart 1.106.6.
 
