@@ -1,0 +1,18 @@
+# Public key(s) of the SSH certificate authority that SUNK login and compute pods trust.
+# Create this in the SlurmCluster namespace BEFORE applying the slurm values:
+# pods that mount it can't start while it's missing.
+#
+# - Replace <CA_PUBLIC_KEY> before applying. Left in place, it rejects EVERY login
+#   (pods start, but the file holds no valid CA and Console keys are already disabled).
+# - Public keys only: one OpenSSH public key per line. Never put the CA private key here.
+# - Every line must be a valid key. sshd stops reading at the first invalid line, so a bad
+#   line above the real CA rejects every certificate. Validate first (see README).
+# - During rotation, add the new CA on a new line BELOW the current one.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ssh-user-ca
+  namespace: tenant-slurm   # your SlurmCluster namespace
+data:
+  user_ca.pub: |
+    <CA_PUBLIC_KEY>
