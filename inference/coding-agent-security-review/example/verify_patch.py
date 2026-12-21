@@ -48,13 +48,17 @@ def verify(patch, *, strict=False):
     metadata, tree = signature(candidate)
     if metadata != signature(original)[0] or candidate == original:
         raise ValueError("expected a change with the original dependency block")
+    # The only cell consuming shell in the pinned notebook is the broken install cell.
     for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "shell"
-            and "pip install" in ast.unparse(node)
-        ):
-            raise ValueError("direct shell call to pip install remains")
+        if isinstance(node, ast.arg) and node.arg == "shell":
+            raise ValueError("the pip install cell still takes shell")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "shell":
+            raise ValueError("unexpected direct shell call after removing the pip install cell")
+    cells = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_"]
+    original_cells = [
+        node for node in signature(original)[1].body if isinstance(node, ast.FunctionDef) and node.name == "_"
+    ]
+    if len(cells) != len(original_cells) - 1:
+        raise ValueError("expected removal of one notebook cell")
     if strict and ast.dump(tree) != ast.dump(signature(source(REPAIR))[1]):
         raise ValueError("additional notebook changes beyond the historical repair")

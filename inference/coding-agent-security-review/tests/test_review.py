@@ -223,6 +223,10 @@ class Review(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "pip install"):
             verify(change(old + "# still broken\n"))
+        with self.assertRaisesRegex(ValueError, "pip install"):
+            verify(change(old.replace("pip install -q", "pip  install -q")))
+        with self.assertRaisesRegex(ValueError, "one notebook cell"):
+            verify(change(old[: old.index("@app.cell")]))
         additional = change(source(REPAIR).decode() + "\nEXTRA = 1\n")
         verify(additional)
         with self.assertRaisesRegex(ValueError, "additional"):

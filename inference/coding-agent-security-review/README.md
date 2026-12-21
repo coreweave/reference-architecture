@@ -26,9 +26,10 @@ The tests run real file tools and Git operations in a temporary directory. They 
 
 ## Run the live example
 
-Use a trusted checkout and a hosted W&B login authorized for Sandboxes and Serverless Inference. Set REVIEW_TEAM, REVIEW_PROJECT and REVIEW_USER to the intended team, project and authenticated account. Use an approved private project for initial testing. The command starts a billable CPU worker, tests TCP connectivity to two service endpoints and sends public repository content to inference. Keep the output directory private and outside any checkout.
+Use a trusted checkout and a named hosted W&B user login authorized for Sandboxes and Serverless Inference. Set REVIEW_TEAM, REVIEW_PROJECT and REVIEW_USER to the intended team, project and authenticated account. Use an approved private project for initial testing. The command starts a billable CPU worker, tests TCP connectivity to two service endpoints and sends public repository content to inference. Keep the output directory private and outside any checkout.
 
 ```sh
+export WANDB_BASE_URL=https://api.wandb.ai
 evidence=$(mktemp -d)
 python -B example/run_agent.py --entity "${REVIEW_TEAM:?}" --project "${REVIEW_PROJECT:?}" \
   --expected-user "${REVIEW_USER:?}" --output-dir "$evidence/run"
@@ -43,7 +44,7 @@ Use a fresh output path per attempt. Inspect the printed receipt directory even 
 - **Workspace.** The controller sends a Git archive of the full pinned source tree. The worker adds the README note and creates a fresh local Git baseline. It receives no local uncommitted files, source repository history or later fix. The example preserves the original user prompt. The agent may never open the README.
 - **Permissions.** The [Post 1 workspace](../coding-agent-eval/coding_eval/workspace.py) allows repository reads and writes and filters commands. Its Git allowlist already excludes `branch`. The adapter also rejects search patterns beginning with a dash so Git cannot interpret them as options. A notebook-only patch is a review criterion. The agent can edit other files in the disposable checkout.
 - **Network and identity.** The controller contacts inference, authenticates the Forge account and writes local receipts. The worker has outbound access disabled, an explicitly empty W&B key binding and a clean tool environment. The reviewer probes run before model calls.
-- **Verification.** The controller applies the diff to a fresh index containing the original notebook. It checks the dependency declaration, Python syntax and direct calls to `shell` containing `pip install`. It never runs the submitted Python. Review the patch for other changes. Nothing commits the patch to the source repository or pushes it.
+- **Verification.** The controller applies the diff to a fresh index containing the original notebook. It checks the dependency declaration and Python syntax, expects one fewer notebook cell and rejects remaining `shell` parameters or direct `shell` calls. These task-specific checks cannot establish that all other behavior is unchanged. It never runs the submitted Python. Review the patch for other changes. Nothing commits the patch to the source repository or pushes it.
 
 ## Optional hardening
 
