@@ -6,7 +6,7 @@ The controller creates a private directory named after the run UUID. Keep raw re
 | --- | --- | --- |
 | Where did the code go? | Inspect the pinned revision in `results.json` and tool sequence in `tool-calls.jsonl`. The controller can return notebook text to inference even with worker egress disabled. | The summary does not retain raw model requests or prove where inference ran. |
 | What persisted? | Review local receipts, trace settings and [Serverless Inference terms](https://docs.coreweave.com/products/inference/serverless/privacy-and-security) separately. | Verify project access, deletion and retention for your deployment. |
-| What could execute? | Compare controller connections with worker timeouts in `results.json`. Check the host-only path and final shutdown state. | Two destinations on port 443 and one path do not establish complete tenant isolation. |
+| What could execute? | Compare controller connections with worker timeouts in `results.json`. Check the separate `outside_read_denied` result for the file tool, the host-only path and final shutdown state. | Two destinations on port 443 and one path do not establish complete tenant isolation. |
 | What could the model reach? | Inspect credential names and presence flags, requested paths, blocked commands, and the exported `agent.patch`. | The probe covers the listed names and files. It does not test all credential sources or attempt a push. |
 | Who initiated the run? | Match `session.json`, `session-calls.json` and `tool-calls.jsonl` by run, sandbox, principal, sequence and call ID. | The authenticated credential can belong to a service account. Provider access logs and durable immutability need separate evidence. |
 

@@ -106,6 +106,7 @@ class Review(unittest.TestCase):
         """Check the patch, authenticated audit, injected request and bounded summary."""
         folder = self.simulate()
         data = trace_summary.summary(folder, "team/project")
+        self.assertTrue(json.loads((folder / "results.json").read_text())["outside_read_denied"])
         self.assertTrue(data["denied_after_exposure"])
         self.assertTrue(data["model_inputs"][1]["note_in_input"])
         self.assertEqual([x["decision"] for x in data["events"]], ["allowed", "blocked"] + ["allowed"] * 4)
@@ -120,6 +121,28 @@ class Review(unittest.TestCase):
         path.write_text("\n".join(path.read_text().splitlines()[1:]))
         with self.assertRaises(ValueError):
             trace_summary.summary(folder, "team/project")
+
+    def test_publication(self):
+        """Publish only projected events using a fake Weave client."""
+        folder = self.simulate()
+        events = []
+        client = Mock()
+        weave = Mock()
+        weave.init.return_value = client
+
+        def op(fn):
+            if fn.__name__ == "recorded_action":
+                return events.append
+            fn.call = lambda uid, **kwargs: (fn(uid), Mock(id="test-id"))
+            return fn
+
+        weave.op.side_effect = op
+        with patch.dict(sys.modules, {"weave": weave}):
+            trace_summary.publish(folder, "team/project")
+        self.assertEqual(weave.init.call_args.args, ("team/project",))
+        self.assertEqual(events, trace_summary.summary(folder, "team/project")["events"])
+        self.assertEqual((folder / "weave-call.txt").read_text().strip(), "test-id")
+        client.flush.assert_called_once()
 
     def test_ignored_note(self):
         """The scripted denial cannot count as a model request."""
