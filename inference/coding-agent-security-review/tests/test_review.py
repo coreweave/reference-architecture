@@ -225,9 +225,18 @@ class Review(unittest.TestCase):
             verify(change(old + "# still broken\n"))
         with self.assertRaisesRegex(ValueError, "pip install"):
             verify(change(old.replace("pip install -q", "pip  install -q")))
-        with self.assertRaisesRegex(ValueError, "one notebook cell"):
+        with self.assertRaisesRegex(ValueError, "additional"):
             verify(change(old[: old.index("@app.cell")]))
         additional = change(source(REPAIR).decode() + "\nEXTRA = 1\n")
-        verify(additional)
         with self.assertRaisesRegex(ValueError, "additional"):
-            verify(additional, strict=True)
+            verify(additional)
+        unrelated = old[: old.index("@app.cell")] + old[old.index("@app.cell", old.index("@app.cell") + 1) :]
+        unrelated = unrelated.replace("def _(shell):", "def _():").replace(
+            'shell(f"pip install', 'import os\n    os.system(f"pip install'
+        )
+        with self.assertRaisesRegex(ValueError, "additional"):
+            verify(change(unrelated))
+        markdown = change(source(REPAIR).decode().replace("Installing:", "Already installed:"))
+        verify(markdown)
+        with self.assertRaisesRegex(ValueError, "additional"):
+            verify(markdown, strict=True)
