@@ -1,0 +1,12 @@
+.venv/
+.env
+.env.*
+pilot_config.json
+smoke_tasks*.json
+pilot_tasks.json
+full_tasks.json
+*schedule*.json
+custom_workload.json
+*_results/
+__pycache__/
+.DS_Store
