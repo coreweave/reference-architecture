@@ -1,6 +1,6 @@
 # SSH certificate login for SUNK slurm chart v8.x (tested on 8.3.0).
 # Layer on top of your existing values; pass it as the LAST -f, together with all your other -f files.
-# Prerequisite: ConfigMap ssh-user-ca exists in the SlurmCluster namespace (manifests/ssh-user-ca-configmap.yaml).
+# Prerequisite: Secret ssh-user-ca exists in the SlurmCluster namespace (manifests/ssh-user-ca-secret.yaml).
 #
 # Lists are replaced, not merged, by Helm. If your values already set compute.volumes,
 # compute.volumeMounts, login.common.pod.volumes or login.common.pod.volumeMounts,
@@ -26,8 +26,8 @@ login:
     pod:
       volumes:
         - name: ssh-user-ca
-          configMap:
-            name: ssh-user-ca
+          secret:
+            secretName: ssh-user-ca
       volumeMounts:
         - name: ssh-user-ca
           mountPath: /etc/ssh/trusted-user-ca   # directory mount (no subPath) so CA updates apply without restarts
@@ -37,8 +37,8 @@ login:
 compute:
   volumes:
     - name: ssh-user-ca
-      configMap:
-        name: ssh-user-ca
+      secret:
+        secretName: ssh-user-ca
   volumeMounts:
     - name: ssh-user-ca
       mountPath: /etc/ssh/trusted-user-ca

@@ -13,7 +13,7 @@ Tested on SUNK / slurm chart **8.3.0** on CKS. A 7.x overlay is included (render
 ```
 Your CA ──signs──▶ user certificate (user's key + username + expiry)
 
-CA public key ──▶ ConfigMap ssh-user-ca ──mounted──▶ login + compute pods
+CA public key ──▶ Secret ssh-user-ca ────mounted──▶ login + compute pods
                                                      sshd trusts certificates signed by it
 ```
 The cluster only holds the CA's **public** key. Adding or removing a CA later needs no pod restart.
@@ -38,11 +38,12 @@ ssh-keygen -t ed25519 -f user_ca -C "sunk-user-ca"
 > [!WARNING]
 > Don't add anything else to `user_ca.pub`. Each line must start with the key type (`ssh-ed25519 AAAA...`). A stray line at the top (a note, a `cert-authority` prefix, Windows line endings) blocks **every** login.
 
-### Step 2: Create the ConfigMap
+### Step 2: Create the Secret
 ```bash
-kubectl create configmap ssh-user-ca -n tenant-slurm --from-file=user_ca.pub=user_ca.pub
+kubectl create secret generic ssh-user-ca -n tenant-slurm --from-file=user_ca.pub=user_ca.pub \
+  --dry-run=client -o yaml | kubectl apply -f -
 ```
-Do this **before** step 3: pods that mount it can't start without it.
+Do this **before** step 3: pods that mount it can't start without it. It holds only the CA **public** key; a Secret is used for consistency with SUNK Self-Service, which mounts CAs as Secrets.
 
 ### Step 3: Apply the slurm values
 Find your release and chart version, and use the **same version** so you don't also upgrade Slurm:
@@ -55,11 +56,14 @@ helm upgrade <RELEASE> oci://sunk.cwcr.io/charts/slurm --version <CHART_VERSION>
   -f <your values files...> \
   -f slurm-values/ssh-ca-v8.yaml          # use ssh-ca-v7.yaml on chart 7.x
 ```
+> [!IMPORTANT]
+> This **restarts the compute (slurmd) pods**, because the new CA volume changes their pod spec. Idle nodes restart within seconds; busy nodes restart when their running jobs finish. Plan the change for a quiet period.
+
 > [!NOTE]
 > If your own values already set `compute.volumes` / `volumeMounts` or the login volume lists, copy the `ssh-user-ca` entries into your lists instead (Helm replaces lists, it doesn't merge them).
 
 ### Step 4: Restart the login pod
-Compute pods restart on their own. Login pods on 8.x don't, so delete them (this disconnects current login sessions):
+Compute pods restart on their own (step 3). Login pods on 8.x don't, so delete them (this disconnects current login sessions):
 ```bash
 kubectl delete pod -n tenant-slurm <LOGIN_POD>
 ```
@@ -138,22 +142,22 @@ Certificate invalid: expired
 - **scp / sftp / rsync / sudo** work as before.
 - **Expired certificate:** open sessions keep running; new logins need a new certificate.
 - **Remove access:** stop issuing certificates to the user and keep lifetimes short (hours). Already-issued certificates work until they expire.
-- **Rotate the CA:** add the new key as a new line **below** the old one in `user_ca.pub`, re-apply the ConfigMap, move users over, then remove the old line. No restart; changes reach the pods within about 2 minutes.
+- **Rotate the CA:** add the new key as a new line **below** the old one in `user_ca.pub`, re-apply the Secret, move users over, then remove the old line. No restart; changes reach the pods within about 2 minutes.
   ```bash
-  kubectl create configmap ssh-user-ca -n tenant-slurm --from-file=user_ca.pub=user_ca.pub \
+  kubectl create secret generic ssh-user-ca -n tenant-slurm --from-file=user_ca.pub=user_ca.pub \
     --dry-run=client -o yaml | kubectl apply -f -
   ```
 
 ## Rolling back
-Run the same `helm upgrade` **without** the overlay, then delete the login pod. Console keys work again. Delete the ConfigMap afterwards.
+Run the same `helm upgrade` **without** the overlay, then delete the login pod. Console keys work again. Delete the Secret afterwards.
 
 ## Troubleshooting
 | Symptom | Fix |
 |---|---|
-| Every certificate rejected | A bad line at the top of `user_ca.pub`. Check `kubectl get configmap ssh-user-ca -n tenant-slurm -o yaml`: every line must start with the key type |
+| Every certificate rejected | A bad line at the top of `user_ca.pub`. Check `kubectl get secret ssh-user-ca -n tenant-slurm -o jsonpath='{.data.user_ca\.pub}' \| base64 -d`: every line must start with the key type |
 | `name is not a listed principal` | Certificate uses the email; sign it for the cluster username (`jdoe+cw1234`) |
 | `Certificate invalid: expired` | Issue a new certificate |
-| Login pod stuck in `Init` (`configmap "ssh-user-ca" not found`) | Create the ConfigMap (step 2) in `tenant-slurm` |
+| Login pod stuck in `Init` (`secret "ssh-user-ca" not found`) | Create the Secret (step 2) in `tenant-slurm`; the pod starts within seconds |
 | Old keys still work | Login pod wasn't restarted (step 4) |
 | Works on login, not on compute | Your own `compute.volumes` list replaced the overlay's; add the `ssh-user-ca` entries to it |
 | `helm upgrade`: `maps ... must be of type string` | You used the 7.x overlay on chart 8.x; use `ssh-ca-v8.yaml` |
@@ -165,11 +169,11 @@ Run the same `helm upgrade` **without** the overlay, then delete the login pod. 
 | Valid certificate, login and compute | ✅ accepted |
 | Console key / `authorized_keys` key | ❌ rejected |
 | Expired, wrong username, or untrusted CA | ❌ rejected |
-| Add / remove a CA, no restart | took effect in ~20 s / ~1 min |
+| Add / remove a CA, no restart | took effect in ~20–50 s / ~1 min |
 | ProxyJump to compute, agent forwarding, sudo, scp, sftp, rsync | ✅ work |
 | Certificate expires during a session | session continues, new login rejected |
 | Bad line at the top of the CA file | ❌ all logins rejected |
-| ConfigMap missing | login pod can't start until it's created |
+| Secret missing | login pod can't start until it's created |
 | Rollback | Console keys work again |
 
 ## Limitations

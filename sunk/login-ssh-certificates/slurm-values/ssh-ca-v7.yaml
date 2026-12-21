@@ -1,7 +1,7 @@
 # SSH certificate login for SUNK slurm chart v7.x.
 # RENDER-VERIFIED ONLY against slurm chart 7.4.1 (helm template); not deployed. Test on a non-production cluster first.
 # Layer on top of your existing values; pass it as the LAST -f, together with all your other -f files.
-# Prerequisite: ConfigMap ssh-user-ca exists in the SlurmCluster namespace (manifests/ssh-user-ca-configmap.yaml).
+# Prerequisite: Secret ssh-user-ca exists in the SlurmCluster namespace (manifests/ssh-user-ca-secret.yaml).
 #
 # Differences from v8.x:
 #   - nsscache maps is a LIST on v7.x.
@@ -29,8 +29,8 @@ login:
     TrustedUserCAKeys: "/etc/ssh/trusted-user-ca/user_ca.pub"
   volumes:
     - name: ssh-user-ca
-      configMap:
-        name: ssh-user-ca
+      secret:
+        secretName: ssh-user-ca
   volumeMounts:
     - name: ssh-user-ca
       mountPath: /etc/ssh/trusted-user-ca
@@ -39,8 +39,8 @@ login:
 compute:
   volumes:
     - name: ssh-user-ca
-      configMap:
-        name: ssh-user-ca
+      secret:
+        secretName: ssh-user-ca
   volumeMounts:
     - name: ssh-user-ca
       mountPath: /etc/ssh/trusted-user-ca
