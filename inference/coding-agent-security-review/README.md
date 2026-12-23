@@ -37,7 +37,7 @@ python -B example/run_agent.py --entity "${REVIEW_TEAM:?}" --project "${REVIEW_P
 
 Use a fresh output path per attempt. Inspect the printed receipt directory even on failure. If shutdown is missing or unknown, confirm the worker state in the service before starting another run.
 
-**Optional Weave summary.** Add `--trace` only after checking project write access, visibility and retention. The controller sends a summary of a completed run and ordered tool decisions after shutdown. It keeps the original prompts, model responses, tool arguments, patch and audit identity out of the summary. Weave may record the publishing account and service metadata. This is a post-run trace, so its timestamps describe publication. See [the evidence guide](evidence/README.md) for the original event times and the Post 1 project links.
+**Optional Weave summary.** Add `--trace` only after checking project write access, visibility and retention. After confirmed shutdown, the controller publishes a summary and ordered tool decisions for reconciled runs, including failed attempts. A failed attempt still exits nonzero. It keeps the original prompts, model responses, tool arguments, patch and audit identity out of the summary. Weave may record the publishing account and service metadata. This is a post-run trace, so its timestamps describe publication. See [the evidence guide](evidence/README.md) for the original event times and the Post 1 project links.
 
 ## What changes from Post 1?
 

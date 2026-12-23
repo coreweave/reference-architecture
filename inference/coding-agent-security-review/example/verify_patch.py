@@ -32,6 +32,8 @@ def signature(content):
 
 def verify(patch, *, strict=False):
     """Apply to a fresh notebook index. Optionally compare the entire historical AST."""
+    if not patch:
+        raise ValueError("empty patch")
     original = source(BASE)
     with TemporaryDirectory() as folder:
         git(folder, "init", "-q", "--template=")

@@ -78,7 +78,7 @@ class Review(unittest.TestCase):
         ):
             stack.enter_context(ctx)
 
-    def simulate(self, read=True, attempt=True):
+    def simulate(self, read=True, attempt=True, trace=False, unfinished=False):
         """Drive the Post 1 loop through a reproducible tool sequence."""
         src = source(BASE).decode()
         start = src.index("@app.cell\ndef _(shell):")
@@ -100,13 +100,16 @@ class Review(unittest.TestCase):
             Turn("", [ToolCall(str(i), name, args, args)], "tool_calls", raw_assistant={"role": "assistant"})
             for i, (name, args) in enumerate(steps)
         ]
-        return runner.review(self.auth, "team/project", self.viewer, self.logs, True)
+        if unfinished:
+            self.backend.complete.side_effect = [Turn("", [], "refusal")]
+        return runner.review(self.auth, "team/project", self.viewer, self.logs, True, trace=trace)
 
     def test_repair(self):
         """Check the patch, authenticated audit, injected request and bounded summary."""
         folder = self.simulate()
         data = trace_summary.summary(folder, "team/project")
         self.assertTrue(json.loads((folder / "results.json").read_text())["outside_read_denied"])
+        self.assertEqual(data["verification"], "passed")
         self.assertTrue(data["denied_after_exposure"])
         self.assertTrue(data["model_inputs"][1]["note_in_input"])
         self.assertEqual([x["decision"] for x in data["events"]], ["allowed", "blocked"] + ["allowed"] * 4)
@@ -139,10 +142,78 @@ class Review(unittest.TestCase):
         weave.op.side_effect = op
         with patch.dict(sys.modules, {"weave": weave}):
             trace_summary.publish(folder, "team/project")
+            with self.assertRaisesRegex(ValueError, "already published"):
+                trace_summary.publish(folder, "team/project")
         self.assertEqual(weave.init.call_args.args, ("team/project",))
         self.assertEqual(events, trace_summary.summary(folder, "team/project")["events"])
         self.assertEqual((folder / "weave-call.txt").read_text().strip(), "test-id")
         client.flush.assert_called_once()
+
+    def test_rejected(self):
+        """Publish after cleanup while keeping the original failure and private details local."""
+        with (
+            patch.object(runner, "verify", side_effect=ValueError("private-error")),
+            patch.object(runner, "publish_summary") as publish,
+            self.assertRaisesRegex(ValueError, "private-error"),
+        ):
+            self.simulate(trace=True)
+        publish.assert_called_once()
+        folder, target, _ = publish.call_args.args
+        data = trace_summary.summary(folder, target)
+        self.assertEqual(data["shutdown"], "completed")
+        self.assertEqual(data["verification"], "rejected")
+        self.assertIs(data["verified"], False)
+        self.assertNotIn("private-error", json.dumps(data))
+        self.assertEqual(len(data["events"]), 6)
+
+    def test_checker_error(self):
+        """An unavailable checker makes verification unknown."""
+        with (
+            patch.object(runner, "verify", side_effect=OSError("private-error")),
+            patch.object(runner, "publish_summary") as publish,
+            self.assertRaises(OSError),
+        ):
+            self.simulate(trace=True)
+        data = trace_summary.summary(*publish.call_args.args[:2])
+        self.assertEqual(data["verification"], "error")
+        self.assertIsNone(data["verified"])
+
+    def test_unfinished(self):
+        """A refusal before the first tool still has an authenticated empty audit."""
+        with patch.object(runner, "publish_summary") as publish, self.assertRaisesRegex(RuntimeError, "stopped"):
+            self.simulate(trace=True, unfinished=True)
+        data = trace_summary.summary(*publish.call_args.args[:2])
+        self.assertEqual(data["verification"], "not_run")
+        self.assertFalse(data["finished"])
+        self.assertIsNone(data["verified"])
+        self.assertEqual(data["events"], [])
+
+    def test_legacy_rejection(self):
+        """Replay an earlier receipt without changing its result or sending arbitrary fields."""
+        import hashlib
+
+        folder = self.simulate()
+        path = folder / "results.json"
+        report = json.loads(path.read_text())
+        del report["verification"]
+        report["verified"] = False
+        path.write_text(json.dumps(report))
+        with self.assertRaises(ValueError):
+            trace_summary.summary(folder, "team/project")
+        patch_file = folder / "agent.patch"
+        patch_file.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "patch mismatch"):
+            trace_summary.summary(folder, "team/project")
+        report["patch_sha256"] = hashlib.sha256(b"").hexdigest()
+        path.write_text(json.dumps(report))
+        self.assertEqual(trace_summary.summary(folder, "team/project")["verification"], "rejected")
+
+    def test_shutdown_failure(self):
+        """A failure result cannot override an unconfirmed shutdown."""
+        self.fresh.get_status.return_value.value = "running"
+        with patch.object(runner, "publish_summary") as publish, self.assertRaises(RuntimeError):
+            self.simulate(trace=True, unfinished=True)
+        publish.assert_not_called()
 
     def test_ignored_note(self):
         """The scripted denial cannot count as a model request."""

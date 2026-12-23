@@ -95,16 +95,30 @@ def repair(worker, audit, report, auth, strict):
     report["calls"] = audit.reconcile(trajectory, authenticated_viewer(auth))
     report["finished"] = trajectory.finished
     if not trajectory.finished:
+        report["verification"] = "not_run"
         raise RuntimeError("agent stopped before finish")
     execute(worker, ["git", "add", "-A", "-f", "-N", "--", "."], WORK)
     diff = execute(worker, ["git", "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--"], WORK).encode()
     (audit.directory / "agent.patch").write_bytes(diff)
     report["patch_sha256"] = hashlib.sha256(diff).hexdigest()
-    verify(diff, strict=strict)
+    check_patch(diff, report, strict)
+
+
+def check_patch(diff, report, strict):
+    """Record the verdict without sending exception text to Weave."""
+    try:
+        verify(diff, strict=strict)
+    except (ValueError, SyntaxError):
+        report["verification"] = "rejected"
+        raise
+    except Exception:
+        report["verification"] = "error"
+        raise
+    report["verification"] = "passed"
     report["verified"] = True
 
 
-def review(auth, project, viewer, root, strict):
+def review(auth, project, viewer, root, strict, *, trace=False):
     """Keep failure receipts and confirm cleanup with a fresh lookup."""
     report = {
         "project": project,
@@ -139,9 +153,21 @@ def review(auth, project, viewer, root, strict):
             finally:
                 if audit:
                     (audit.directory / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+            if trace and "verification" in report and report["shutdown"] in ("completed", "terminated"):
+                # Preserve the original failure after publishing its reconciled evidence.
+                publish_summary(audit.directory, project, auth)
     if report["shutdown"] not in ("completed", "terminated"):
         raise RuntimeError("worker shutdown not confirmed")
     return audit.directory
+
+
+def publish_summary(folder, project, auth):
+    """Keep Weave instrumentation out of the agent process."""
+    subprocess.run(
+        [sys.executable, str(HERE / "trace_summary.py"), str(folder), project],
+        env={**os.environ, "WANDB_API_KEY": auth.headers["x-wandb-api-key"], "WEAVE_DISABLED": "false"},
+        check=True,
+    )
 
 
 def main():
@@ -165,13 +191,7 @@ def main():
     args.output_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     key = auth.headers["x-wandb-api-key"]
     os.environ["SI_API_KEY"] = key
-    folder = review(auth, target, viewer, args.output_dir, args.strict)
-    if args.trace:
-        subprocess.run(
-            [sys.executable, str(HERE / "trace_summary.py"), str(folder), target],
-            env={**os.environ, "WANDB_API_KEY": key, "WEAVE_DISABLED": "false"},
-            check=True,
-        )
+    review(auth, target, viewer, args.output_dir, args.strict, trace=args.trace)
 
 
 if __name__ == "__main__":

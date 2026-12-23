@@ -23,3 +23,15 @@ A command can be allowed and still exit nonzero. The adapter labels disallowed G
 The [Post 1 project](https://forge.coreweave.com/wandb/wandb/coding-agent-eval-blog/weave/traces?view=traces_default) and [evaluation dashboard](https://forge.coreweave.com/wandb/wandb/coding-agent-eval-blog/weave/evaluations?view=evaluations_default) contain the original study. This example creates no evaluation row. With `--trace`, open the printed Weave link and compare the review UUID and each child event's sequence, turn, tool and decision with the local export. The local `weave-call.txt` stores the root call ID. Verify the saved trace before sharing it. A flush or link alone does not prove successful ingestion.
 
 Use a screenshot of a permitted action and a denied action, the paired network results and a reviewed patch excerpt. Remove account names, identifiers and sensitive arguments as appropriate. Never substitute a screenshot from the restricted walkthrough for a result from this policy.
+
+## Read the outcome in Weave
+
+The root call records publication. Its output describes the original attempt. Check `finished` and `verification` even if the Weave call succeeded. The checker reports `passed` or `rejected` for a verdict. A checker exception (`error`) or an unfinished attempt (`not_run`) leaves the trace's `verified` value null. Individual denials and tool errors appear in the child calls.
+
+Only reconciled attempts with confirmed shutdown are eligible. Setup failures, missing audit records and identity mismatches stay local. With the same authenticated environment, a trusted local receipt directory can be published without rerunning inference.
+
+```sh
+python -B example/trace_summary.py "${RECEIPT_DIR:?}" "${REVIEW_TEAM:?}/${REVIEW_PROJECT:?}"
+```
+
+For older failed repairs, the publisher checks the saved patch digest and reproduces the rejection offline. It refuses a directory with a saved call ID. If publication was interrupted, search for the review UUID in Weave before retrying to avoid duplicates.
