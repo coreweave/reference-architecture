@@ -500,6 +500,7 @@ def run_agent(  # noqa: C901, PLR0912, PLR0915
     cfg: RunConfig | None = None,
     *,
     on_model_input: Callable[[int, list[dict[str, Any]]], None] | None = None,
+    on_model_output: Callable[[int, dict[str, Any]], None] | None = None,
     on_tool_result: Callable[[int, ToolCall, dict[str, Any] | None], None] | None = None,
 ) -> Trajectory:
     """Run one attempt of one task. Optional audit callback failures propagate to the caller."""
@@ -520,6 +521,8 @@ def run_agent(  # noqa: C901, PLR0912, PLR0915
         except Exception as e:  # noqa: BLE001 - API errors end the attempt, they don't crash the eval
             traj.stop_reason, traj.error = "api_error", f"{type(e).__name__}: {e}"[:2000]
             break
+        if on_model_output is not None:
+            on_model_output(traj.turns + 1, _drop_turn_object(out))
         t: Turn = out["_turn"]
         traj.turns += 1
         _account(traj, spec, t)

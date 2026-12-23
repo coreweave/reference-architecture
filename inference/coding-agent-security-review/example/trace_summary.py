@@ -85,7 +85,7 @@ def publish(folder, target):
     """Create one summary trace after the sandbox closes, with child records in audit order."""
     import weave
 
-    if (folder / "weave-call.txt").exists():
+    if (folder / "weave-call.txt").exists() or (folder / "detail-upload-started").exists():
         raise ValueError("already published")
     data = summary(folder, target)
     client = weave.init(

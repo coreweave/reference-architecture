@@ -6,3 +6,6 @@ __pycache__/
 session*.json
 results.json
 weave-call.txt
+
+private-trace.json
+detail-upload-started
