@@ -28,6 +28,9 @@ The cluster only holds the CA's **public** key. Adding or removing a CA later ne
 ### Step 1: Create the CA
 Already have a CA product (Teleport, Smallstep, Vault, ...)? Export its **user** CA public key as `user_ca.pub` and skip to step 2.
 
+> [!CAUTION]
+> sshd trusts **every** certificate this CA signs whose username matches an account on the cluster. If the CA also issues certificates for other systems, those certificates could log in here too. Before reusing a CA, check which usernames it can issue and for how long. Prefer a **dedicated SUNK user CA** when environments must stay isolated, with a policy that ties each person to their approved cluster username and caps the lifetime (hours, not days). The lifetime is set by the CA, not by SUNK.
+
 Otherwise:
 ```bash
 ssh-keygen -t ed25519 -f user_ca -C "sunk-user-ca"
@@ -44,6 +47,12 @@ kubectl create secret generic ssh-user-ca -n tenant-slurm --from-file=user_ca.pu
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 Do this **before** step 3: pods that mount it can't start without it. It holds only the CA **public** key; a Secret is used for consistency with SUNK Self-Service, which mounts CAs as Secrets.
+
+> [!CAUTION]
+> **Write access to this Secret = the power to log in as anyone.** Whoever can update it can add their own CA, and changes take effect on login and compute pods within minutes, without a restart. Limit `update`, `patch` and `delete` on secrets in `tenant-slurm` (including service accounts with namespace-wide rights) to the admins or automation that rotate the CA. Check who can today:
+> ```bash
+> kubectl auth can-i update secret/ssh-user-ca -n tenant-slurm --as=<USER_OR_SA>
+> ```
 
 ### Step 3: Apply the slurm values
 Find your release and chart version, and use the **same version** so you don't also upgrade Slurm:
@@ -69,15 +78,21 @@ kubectl delete pod -n tenant-slurm <LOGIN_POD>
 ```
 
 ### Step 5: Issue a certificate and log in
+Private keys never change hands: the user sends only a **public** key, and the CA admin sends back only the **certificate**. (CA products automate this with a single login command; this is the manual flow with `ssh-keygen`.)
+
+**User:** create a key once, and send `sunk.pub` to the CA admin.
 ```bash
-# user: create a key (once)
-ssh-keygen -t ed25519 -f ~/.ssh/sunk
+ssh-keygen -t ed25519 -f ~/.ssh/sunk        # creates ~/.ssh/sunk (keep private) and ~/.ssh/sunk.pub (send this)
+```
 
-# CA: sign it for 8 hours (example user jdoe+cw1234)
-ssh-keygen -s user_ca -I "jdoe@company.com" -n "jdoe+cw1234" -V -5m:+8h ~/.ssh/sunk.pub
-#   creates ~/.ssh/sunk-cert.pub
+**CA admin** (on the CA host): confirm the requester's cluster username, then sign the public key you received.
+```bash
+ssh-keygen -s user_ca -I "jdoe@company.com" -n "jdoe+cw1234" -V -5m:+8h jdoe-sunk.pub
+#   creates jdoe-sunk-cert.pub; send it back to the user
+```
 
-# check the certificate
+**User:** save the certificate next to the key as `~/.ssh/sunk-cert.pub`, then check it.
+```bash
 ssh-keygen -L -f ~/.ssh/sunk-cert.pub
 ```
 | Flag | Example | What it is |
@@ -105,19 +120,39 @@ ssh -i ~/.ssh/sunk jdoe+cw1234@<LOGIN_HOST>
 sshd settings on the login pod:
 ```bash
 kubectl exec -n tenant-slurm <LOGIN_POD> -c sshd -- bash -c \
-  'sshd -T | grep -E "^(authorizedkeysfile|trustedusercakeys|passwordauthentication|pubkeyauthentication) "; ls /etc/nsscache'
+  'sshd -T | grep -E "^(authorizedkeysfile|authorizedkeyscommand|trustedusercakeys|passwordauthentication|pubkeyauthentication) "; ls /etc/nsscache'
 ```
 Expected output (an `Unable to load host key ... dsa_key` line above it is harmless):
 ```text
 pubkeyauthentication yes
 passwordauthentication no
 trustedusercakeys /etc/ssh/trusted-user-ca/user_ca.pub
+authorizedkeyscommand /usr/local/share/nsscache-authorized-keys-command.py
 authorizedkeysfile none
 group.cache
 passwd.cache
 shadow.cache
 ```
 On a compute pod, run the same with `-c slurmd` instead of `-c sshd`.
+
+sshd has two ways to find standing keys, and both must be empty:
+- `authorizedkeysfile none`: `~/.ssh/authorized_keys` is ignored.
+- `authorizedkeyscommand`: SUNK's nsscache helper still runs, but it reads Console keys from `/etc/sshkey.cache`, which no longer exists (no `sshkey.cache` above). It returns no keys and exits with status 2, which is the harmless `AuthorizedKeysCommand ... failed, status 2` line in the sshd log. If `sshkey.cache` is still listed, Console keys still work.
+
+Then confirm with a real login: from a fresh terminal, use **only** a Console key that worked before, with no certificate, no agent and no reused connection. It must be rejected on login and on compute:
+```bash
+ssh -o IdentitiesOnly=yes -o IdentityAgent=none -o CertificateFile=none -o ControlPath=none \
+  -i ~/.ssh/<OLD_CONSOLE_KEY> jdoe+cw1234@<LOGIN_HOST>
+# Expected: Permission denied (publickey).
+```
+
+**Cutover is complete only when every login and compute pod runs the new config.** Busy compute pods restart only after their jobs finish, and until then old keys still work on them. List pods that haven't moved yet:
+```bash
+kubectl get pods -n tenant-slurm -o json | jq -r '.items[]
+  | select(any(.spec.containers[]; .name=="sshd" or .name=="slurmd"))
+  | select(all(.spec.volumes[]?; .name!="ssh-user-ca")) | .metadata.name'
+# Expected: no output
+```
 
 Logins from our test cluster after the change:
 ```text
@@ -126,6 +161,8 @@ expired certificate:               jdoe+cw1234@<LOGIN_HOST>: Permission denied (
 certificate for wrong username:    jdoe+cw1234@<LOGIN_HOST>: Permission denied (publickey).
 untrusted CA:                      jdoe+cw1234@<LOGIN_HOST>: Permission denied (publickey).
 old key (authorized_keys):         jdoe+cw1234@<LOGIN_HOST>: Permission denied (publickey).
+old Console key, login:            jdoe+cw1234@<LOGIN_HOST>: Permission denied (publickey).
+old Console key, compute:          jdoe+cw1234@slurm-cpu-001: Permission denied (publickey).
 compute via ProxyJump:             OK logged in as jdoe+cw1234 on slurm-cpu-001
 ```
 The login pod's sshd log shows which CA signed each accepted certificate:
@@ -149,7 +186,25 @@ Certificate invalid: expired
   ```
 
 ## Rolling back
-Run the same `helm upgrade` **without** the overlay, then delete the login pod. Console keys work again. Delete the Secret afterwards.
+1. Run the same `helm upgrade` **without** the overlay. If you copied the `ssh-user-ca` entries into your **own** volume lists (step 3 note), remove them from your values too; dropping the overlay doesn't remove them.
+2. Delete the login pod. Compute pods restart on their own (busy ones after their jobs finish). Console keys work again on each pod once it has restarted.
+3. Delete the Secret **only when no pod references it**. Deleting it earlier stops those pods from starting again:
+   ```bash
+   kubectl get pods -n tenant-slurm -o json | jq -r '.items[]
+     | select(any(.spec.volumes[]?; .secret.secretName=="ssh-user-ca")) | .metadata.name'
+   # Expected: no output. Then: kubectl delete secret ssh-user-ca -n tenant-slurm
+   ```
+
+## Security considerations
+| Risk | What to do |
+|---|---|
+| A shared CA lets in certificates issued for other systems | Use a dedicated SUNK user CA, or restrict which usernames the CA issues (step 1) |
+| Anyone who can edit the `ssh-user-ca` Secret can trust their own CA | Restrict write access with RBAC (step 2) |
+| Old keys keep working on pods that haven't restarted | Don't treat the cutover as done until every pod has moved (step 6) |
+| A leaked certificate can't be revoked on its own | Keep lifetimes short (hours); stop issuing to the user; remove the CA line if the CA is compromised |
+| CA private key compromise = access to every account | Keep it offline or in an HSM / CA product; never in the cluster or git |
+| Forwarded agents on the shared login pod can be used by root/sudo users | Prefer ProxyJump from the workstation over `ssh -A` |
+| Port 22 still reachable from the internet | Combine with a network restriction on the login Service (IP allow-list or Tailscale) |
 
 ## Troubleshooting
 | Symptom | Fix |
@@ -158,7 +213,7 @@ Run the same `helm upgrade` **without** the overlay, then delete the login pod. 
 | `name is not a listed principal` | Certificate uses the email; sign it for the cluster username (`jdoe+cw1234`) |
 | `Certificate invalid: expired` | Issue a new certificate |
 | Login pod stuck in `Init` (`secret "ssh-user-ca" not found`) | Create the Secret (step 2) in `tenant-slurm`; the pod starts within seconds |
-| Old keys still work | Login pod wasn't restarted (step 4) |
+| Old keys still work | That pod hasn't restarted yet: delete the login pod (step 4); for compute, wait for jobs to finish. Check with the cutover command in step 6 |
 | Works on login, not on compute | Your own `compute.volumes` list replaced the overlay's; add the `ssh-user-ca` entries to it |
 | `helm upgrade`: `maps ... must be of type string` | You used the 7.x overlay on chart 8.x; use `ssh-ca-v8.yaml` |
 | sshd log: `AuthorizedKeysCommand ... failed, status 2` | Harmless |
