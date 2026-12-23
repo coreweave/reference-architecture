@@ -1,0 +1,47 @@
+# SSH certificate login for SUNK slurm chart v7.x.
+# RENDER-VERIFIED ONLY against slurm chart 7.4.1 (helm template); not deployed. Test on a non-production cluster first.
+# Layer on top of your existing values; pass it as the LAST -f, together with all your other -f files.
+# Prerequisite: Secret ssh-user-ca exists in the SlurmCluster namespace (manifests/ssh-user-ca-secret.yaml).
+#
+# Differences from v8.x:
+#   - nsscache maps is a LIST on v7.x.
+#   - login volumes are login.volumes / login.volumeMounts (no login.common.pod).
+#   - login.sshdConfig defaults to a string that sets PasswordAuthentication no and
+#     AllowAgentForwarding yes. Overriding it replaces that default, so both are restated.
+# Lists are replaced, not merged, by Helm: if your values already set login.volumes,
+# login.volumeMounts, compute.volumes or compute.volumeMounts, add these entries to YOUR lists.
+# If your values set login.sshdConfig as a STRING (the 7.x style), this map replaces it:
+# copy your directives into the map below. A map value is merged (this overlay wins for its keys).
+nsscache:
+  nsscacheConfig:
+    default:
+      maps:            # drop sshkey so Console-uploaded keys are never fetched or mounted
+        - passwd
+        - shadow
+        - group
+
+login:
+  sshdConfig:
+    PasswordAuthentication: "no"
+    AllowAgentForwarding: "yes"
+    PubkeyAuthentication: "yes"
+    AuthorizedKeysFile: "none"
+    TrustedUserCAKeys: "/etc/ssh/trusted-user-ca/user_ca.pub"
+  volumes:
+    - name: ssh-user-ca
+      secret:
+        secretName: ssh-user-ca
+  volumeMounts:
+    - name: ssh-user-ca
+      mountPath: /etc/ssh/trusted-user-ca
+      readOnly: true
+
+compute:
+  volumes:
+    - name: ssh-user-ca
+      secret:
+        secretName: ssh-user-ca
+  volumeMounts:
+    - name: ssh-user-ca
+      mountPath: /etc/ssh/trusted-user-ca
+      readOnly: true
