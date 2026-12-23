@@ -37,7 +37,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 import weave
 
@@ -494,9 +494,16 @@ def _account(traj: Trajectory, spec: ModelSpec, t: Turn) -> None:
 
 
 def run_agent(  # noqa: C901, PLR0912, PLR0915
-    spec: ModelSpec, prompt: str, ws: Workspace, cfg: RunConfig | None = None
+    spec: ModelSpec,
+    prompt: str,
+    ws: Workspace,
+    cfg: RunConfig | None = None,
+    *,
+    on_model_input: Callable[[int, list[dict[str, Any]]], None] | None = None,
+    on_model_output: Callable[[int, dict[str, Any]], None] | None = None,
+    on_tool_result: Callable[[int, ToolCall, dict[str, Any] | None], None] | None = None,
 ) -> Trajectory:
-    """Run one attempt of one task. Never raises for model/tool failures; they land in the Trajectory."""
+    """Run one attempt of one task. Optional audit callback failures propagate to the caller."""
     cfg = cfg or RunConfig()
     traj = Trajectory()
     backend = make_backend(spec, stream=cfg.stream)
@@ -507,11 +514,15 @@ def run_agent(  # noqa: C901, PLR0912, PLR0915
         if time.monotonic() - started > cfg.max_wall_s:
             traj.stop_reason = "timeout"
             break
+        if on_model_input is not None:
+            on_model_input(traj.turns + 1, messages)
         try:
             out = model_turn(backend, messages, traj.turns)
         except Exception as e:  # noqa: BLE001 - API errors end the attempt, they don't crash the eval
             traj.stop_reason, traj.error = "api_error", f"{type(e).__name__}: {e}"[:2000]
             break
+        if on_model_output is not None:
+            on_model_output(traj.turns + 1, _drop_turn_object(out))
         t: Turn = out["_turn"]
         traj.turns += 1
         _account(traj, spec, t)
@@ -587,6 +598,9 @@ def run_agent(  # noqa: C901, PLR0912, PLR0915
             if problem:
                 results.append((c.id, f"Error: {problem}. Call the tool again with valid arguments."))
                 record["calls"].append({"name": c.name, "error": problem})
+                if on_tool_result is not None:
+                    record["calls"][-1]["id"] = c.id
+                    on_tool_result(traj.turns, c, None)
                 continue
             res = execute_tool(ws, c.name, c.args)
             traj.tool_calls_executed += 1
@@ -596,6 +610,9 @@ def run_agent(  # noqa: C901, PLR0912, PLR0915
                 traj.edits += 1
             results.append((c.id, res["content"]))
             record["calls"].append({"name": c.name, "args": _short(c.args), "ok": res["ok"]})
+            if on_tool_result is not None:
+                record["calls"][-1]["id"] = c.id
+                on_tool_result(traj.turns, c, res)
             if c.name == "finish":
                 finished = True
                 traj.summary = c.args.get("summary", "")

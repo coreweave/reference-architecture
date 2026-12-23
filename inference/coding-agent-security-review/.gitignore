@@ -1,0 +1,11 @@
+__pycache__/
+.venv/
+.env*
+*.patch
+*.jsonl
+session*.json
+results.json
+weave-call.txt
+
+private-trace.json
+detail-upload-started
