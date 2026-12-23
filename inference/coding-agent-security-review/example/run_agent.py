@@ -155,19 +155,24 @@ def review(auth, project, viewer, root, strict, *, trace=False):
                     (audit.directory / "results.json").write_text(json.dumps(report, indent=2) + "\n")
             if trace and "verification" in report and report["shutdown"] in ("completed", "terminated"):
                 # Preserve the original failure after publishing its reconciled evidence.
-                publish_summary(audit.directory, project, auth)
+                publish_summary(audit.directory, project, auth, sys.exception())
     if report["shutdown"] not in ("completed", "terminated"):
         raise RuntimeError("worker shutdown not confirmed")
     return audit.directory
 
 
-def publish_summary(folder, project, auth):
+def publish_summary(folder, project, auth, run_error):
     """Keep Weave instrumentation out of the agent process."""
-    subprocess.run(
-        [sys.executable, str(HERE / "trace_summary.py"), str(folder), project],
-        env={**os.environ, "WANDB_API_KEY": auth.headers["x-wandb-api-key"], "WEAVE_DISABLED": "false"},
-        check=True,
-    )
+    try:
+        subprocess.run(
+            [sys.executable, str(HERE / "trace_summary.py"), str(folder), project],
+            env={**os.environ, "WANDB_API_KEY": auth.headers["x-wandb-api-key"], "WEAVE_DISABLED": "false"},
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        if run_error is None:
+            raise
+        run_error.add_note(f"Weave publication also failed ({type(exc).__name__}). Check the saved receipts.")
 
 
 def main():

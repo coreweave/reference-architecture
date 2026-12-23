@@ -158,13 +158,23 @@ class Review(unittest.TestCase):
         ):
             self.simulate(trace=True)
         publish.assert_called_once()
-        folder, target, _ = publish.call_args.args
+        folder, target, _, _ = publish.call_args.args
         data = trace_summary.summary(folder, target)
         self.assertEqual(data["shutdown"], "completed")
         self.assertEqual(data["verification"], "rejected")
         self.assertIs(data["verified"], False)
         self.assertNotIn("private-error", json.dumps(data))
         self.assertEqual(len(data["events"]), 6)
+
+    def test_publication_failure(self):
+        """Keep the run failure primary and surface standalone publication errors."""
+        error = subprocess.CalledProcessError(1, ["publisher"])
+        with patch.object(subprocess, "run", side_effect=error):
+            original = ValueError("checker rejected")
+            runner.publish_summary(self.logs, "team/project", self.auth, original)
+            self.assertIn("publication also failed", original.__notes__[0])
+            with self.assertRaises(subprocess.CalledProcessError):
+                runner.publish_summary(self.logs, "team/project", self.auth, None)
 
     def test_checker_error(self):
         """An unavailable checker makes verification unknown."""
