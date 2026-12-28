@@ -13,7 +13,7 @@ Tested on SUNK / slurm chart **8.3.0** on CKS. A 7.x overlay is included (render
 ```
 Your CA ──signs──▶ user certificate (user's key + username + expiry)
 
-CA public key ──▶ Secret ssh-user-ca ────mounted──▶ login + compute pods
+CA public key ──▶ ConfigMap ssh-user-ca ──mounted──▶ login + compute pods
                                                      sshd trusts certificates signed by it
 ```
 The cluster only holds the CA's **public** key. Adding or removing a CA later needs no pod restart.
@@ -41,17 +41,17 @@ ssh-keygen -t ed25519 -f user_ca -C "sunk-user-ca"
 > [!WARNING]
 > Don't add anything else to `user_ca.pub`. Each line must start with the key type (`ssh-ed25519 AAAA...`). A stray line at the top (a note, a `cert-authority` prefix, Windows line endings) blocks **every** login.
 
-### Step 2: Create the Secret
+### Step 2: Create the ConfigMap
 ```bash
-kubectl create secret generic ssh-user-ca -n tenant-slurm --from-file=user_ca.pub=user_ca.pub \
+kubectl create configmap ssh-user-ca -n tenant-slurm --from-file=user_ca.pub=user_ca.pub \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
-Do this **before** step 3: pods that mount it can't start without it. It holds only the CA **public** key; a Secret is used for consistency with SUNK Self-Service, which mounts CAs as Secrets.
+Do this **before** step 3: pods that mount it can't start without it. It holds only the CA **public** key, so a ConfigMap is enough. Prefer a Secret? See [Using a Secret instead](#using-a-secret-instead).
 
 > [!CAUTION]
-> **Write access to this Secret = the power to log in as anyone.** Whoever can update it can add their own CA, and changes take effect on login and compute pods within minutes, without a restart. Limit `update`, `patch` and `delete` on secrets in `tenant-slurm` (including service accounts with namespace-wide rights) to the admins or automation that rotate the CA. Check who can today:
+> **Write access to this ConfigMap = the power to log in as anyone.** Whoever can update it can add their own CA, and changes take effect on login and compute pods within minutes, without a restart. Limit `update`, `patch` and `delete` on configmaps in `tenant-slurm` (including service accounts with namespace-wide rights) to the admins or automation that rotate the CA. Check who can today:
 > ```bash
-> kubectl auth can-i update secret/ssh-user-ca -n tenant-slurm --as=<USER_OR_SA>
+> kubectl auth can-i update configmap/ssh-user-ca -n tenant-slurm --as=<USER_OR_SA>
 > ```
 
 ### Step 3: Apply the slurm values
@@ -179,27 +179,34 @@ Certificate invalid: expired
 - **scp / sftp / rsync / sudo** work as before.
 - **Expired certificate:** open sessions keep running; new logins need a new certificate.
 - **Remove access:** stop issuing certificates to the user and keep lifetimes short (hours). Already-issued certificates work until they expire.
-- **Rotate the CA:** add the new key as a new line **below** the old one in `user_ca.pub`, re-apply the Secret, move users over, then remove the old line. No restart; changes reach the pods within about 2 minutes.
+- **Rotate the CA:** add the new key as a new line **below** the old one in `user_ca.pub`, re-apply the ConfigMap, move users over, then remove the old line. No restart; changes reach the pods within about 2 minutes.
   ```bash
-  kubectl create secret generic ssh-user-ca -n tenant-slurm --from-file=user_ca.pub=user_ca.pub \
+  kubectl create configmap ssh-user-ca -n tenant-slurm --from-file=user_ca.pub=user_ca.pub \
     --dry-run=client -o yaml | kubectl apply -f -
   ```
+
+## Using a Secret instead
+Works the same way; use it if your policy keeps all auth config in Secrets. Change two things:
+1. Step 2: `kubectl create secret generic ssh-user-ca ...` (same flags).
+2. In the overlay, replace each `configMap: {name: ssh-user-ca}` with `secret: {secretName: ssh-user-ca}`.
+
+The RBAC caution in step 2, the rollback check and the troubleshooting commands then apply to the Secret (`secret` instead of `configmap`, and `.secret.secretName` in the jq filter).
 
 ## Rolling back
 1. Run the same `helm upgrade` **without** the overlay. If you copied the `ssh-user-ca` entries into your **own** volume lists (step 3 note), remove them from your values too; dropping the overlay doesn't remove them.
 2. Delete the login pod. Compute pods restart on their own (busy ones after their jobs finish). Console keys work again on each pod once it has restarted.
-3. Delete the Secret **only when no pod references it**. Deleting it earlier stops those pods from starting again:
+3. Delete the ConfigMap **only when no pod references it**. Deleting it earlier stops those pods from starting again:
    ```bash
    kubectl get pods -n tenant-slurm -o json | jq -r '.items[]
-     | select(any(.spec.volumes[]?; .secret.secretName=="ssh-user-ca")) | .metadata.name'
-   # Expected: no output. Then: kubectl delete secret ssh-user-ca -n tenant-slurm
+     | select(any(.spec.volumes[]?; .configMap.name=="ssh-user-ca")) | .metadata.name'
+   # Expected: no output. Then: kubectl delete configmap ssh-user-ca -n tenant-slurm
    ```
 
 ## Security considerations
 | Risk | What to do |
 |---|---|
 | A shared CA lets in certificates issued for other systems | Use a dedicated SUNK user CA, or restrict which usernames the CA issues (step 1) |
-| Anyone who can edit the `ssh-user-ca` Secret can trust their own CA | Restrict write access with RBAC (step 2) |
+| Anyone who can edit the `ssh-user-ca` ConfigMap can trust their own CA | Restrict write access with RBAC (step 2) |
 | Old keys keep working on pods that haven't restarted | Don't treat the cutover as done until every pod has moved (step 6) |
 | A leaked certificate can't be revoked on its own | Keep lifetimes short (hours); stop issuing to the user; remove the CA line if the CA is compromised |
 | CA private key compromise = access to every account | Keep it offline or in an HSM / CA product; never in the cluster or git |
@@ -209,10 +216,10 @@ Certificate invalid: expired
 ## Troubleshooting
 | Symptom | Fix |
 |---|---|
-| Every certificate rejected | A bad line at the top of `user_ca.pub`. Check `kubectl get secret ssh-user-ca -n tenant-slurm -o jsonpath='{.data.user_ca\.pub}' \| base64 -d`: every line must start with the key type |
+| Every certificate rejected | A bad line at the top of `user_ca.pub`. Check `kubectl get configmap ssh-user-ca -n tenant-slurm -o jsonpath='{.data.user_ca\.pub}'`: every line must start with the key type |
 | `name is not a listed principal` | Certificate uses the email; sign it for the cluster username (`jdoe+cw1234`) |
 | `Certificate invalid: expired` | Issue a new certificate |
-| Login pod stuck in `Init` (`secret "ssh-user-ca" not found`) | Create the Secret (step 2) in `tenant-slurm`; the pod starts within seconds |
+| Login pod stuck in `Init` (`configmap "ssh-user-ca" not found`) | Create the ConfigMap (step 2) in `tenant-slurm`; the pod starts within seconds |
 | Old keys still work | That pod hasn't restarted yet: delete the login pod (step 4); for compute, wait for jobs to finish. Check with the cutover command in step 6 |
 | Works on login, not on compute | Your own `compute.volumes` list replaced the overlay's; add the `ssh-user-ca` entries to it |
 | `helm upgrade`: `maps ... must be of type string` | You used the 7.x overlay on chart 8.x; use `ssh-ca-v8.yaml` |
@@ -228,7 +235,7 @@ Certificate invalid: expired
 | ProxyJump to compute, agent forwarding, sudo, scp, sftp, rsync | ✅ work |
 | Certificate expires during a session | session continues, new login rejected |
 | Bad line at the top of the CA file | ❌ all logins rejected |
-| Secret missing | login pod can't start until it's created |
+| ConfigMap missing | login pod can't start until it's created |
 | Rollback | Console keys work again |
 
 ## Limitations

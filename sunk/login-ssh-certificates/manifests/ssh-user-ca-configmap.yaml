@@ -1,7 +1,4 @@
 # Public key(s) of the SSH certificate authority that SUNK login and compute pods trust.
-# Stored as a Secret for consistency with SUNK Self-Service, which mounts CAs as Secrets.
-# (The CA public key itself isn't sensitive.)
-#
 # Create this in the SlurmCluster namespace BEFORE applying the slurm values:
 # pods that mount it can't start while it's missing.
 #
@@ -10,12 +7,12 @@
 # - Each line must start with the key type (ssh-ed25519 ...). sshd stops reading at the first
 #   line it can't parse, so a bad line above the real CA rejects every certificate.
 # - During rotation, add the new CA on a new line BELOW the current one.
+# - Prefer a Secret? That works too: see "Using a Secret instead" in the README.
 apiVersion: v1
-kind: Secret
+kind: ConfigMap
 metadata:
   name: ssh-user-ca
   namespace: tenant-slurm   # your SlurmCluster namespace
-type: Opaque
-stringData:
+data:
   user_ca.pub: |
     <CA_PUBLIC_KEY>
