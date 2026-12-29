@@ -36,13 +36,23 @@ import json
 import re
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 import weave
 
 from .models import ModelSpec
-from .workspace import MUTATING_TOOLS, TOOL_NAMES, TOOL_SPECS, ToolError, Workspace, dispatch, validate_args
+from .workspace import (
+    MUTATING_TOOLS,
+    TOOL_NAMES,
+    TOOL_SPECS,
+    ToolError,
+    ToolHandler,
+    Workspace,
+    dispatch,
+    validate_args,
+)
 
 HarnessProfile = Literal["strict", "forgiving"]
 EVENT_KINDS = ("ok", "malformed_args", "unknown_tool", "leaked", "dropped", "truncated")
@@ -186,6 +196,8 @@ def _anthropic_tools() -> list[dict[str, Any]]:
 class OpenAICompatibleBackend:
     """Any OpenAI-compatible Chat Completions endpoint (SI, Dedicated Inference, vLLM, OpenRouter)."""
 
+    system_prompt = SYSTEM_PROMPT
+
     def __init__(self, spec: ModelSpec, stream: bool = True, timeout_s: float = 300.0) -> None:
         """Create a client for ``spec``; retries are delegated to the OpenAI SDK."""
         from openai import OpenAI
@@ -202,7 +214,7 @@ class OpenAICompatibleBackend:
 
     def initial_messages(self, prompt: str) -> list[dict[str, Any]]:
         """System prompt plus the task prompt."""
-        return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]
+        return [{"role": "system", "content": self.system_prompt}, {"role": "user", "content": prompt}]
 
     def complete(self, messages: list[dict[str, Any]]) -> Turn:  # noqa: C901
         """Send one Chat Completions request and normalize the response (streamed or not)."""
@@ -311,6 +323,8 @@ class AnthropicBackend:
     the measurement. Refusals are recorded as their own stop reason instead.
     """
 
+    system_prompt = SYSTEM_PROMPT
+
     def __init__(self, spec: ModelSpec, timeout_s: float = 600.0) -> None:
         """Create an Anthropic client for ``spec``."""
         import anthropic
@@ -327,7 +341,7 @@ class AnthropicBackend:
         kwargs: dict[str, Any] = {
             "model": self.spec.model,
             "max_tokens": self.spec.max_output_tokens,
-            "system": SYSTEM_PROMPT,
+            "system": self.system_prompt,
             "tools": _anthropic_tools(),
             "messages": messages,
             "cache_control": {"type": "ephemeral"},  # agent loops resend the prefix every turn
@@ -468,7 +482,7 @@ def _tool_inputs(inputs: dict[str, Any]) -> dict[str, Any]:
 
 
 @weave.op(postprocess_inputs=_tool_inputs, postprocess_output=_postprocess_tool)
-def execute_tool(ws: Workspace, name: str, args: dict[str, Any]) -> dict[str, Any]:
+def execute_tool(ws: Workspace | ToolHandler, name: str, args: dict[str, Any]) -> dict[str, Any]:
     """Run one validated tool call. Traced in Weave; failures go back to the model as text."""
     try:
         return {"ok": True, "content": dispatch(ws, name, args)}
@@ -494,12 +508,19 @@ def _account(traj: Trajectory, spec: ModelSpec, t: Turn) -> None:
 
 
 def run_agent(  # noqa: C901, PLR0912, PLR0915
-    spec: ModelSpec, prompt: str, ws: Workspace, cfg: RunConfig | None = None
+    spec: ModelSpec,
+    prompt: str,
+    ws: Workspace | ToolHandler,
+    cfg: RunConfig | None = None,
+    *,
+    system_prompt: str = SYSTEM_PROMPT,
+    on_tool_result: Callable[[int, ToolCall, dict[str, Any] | None], None] | None = None,
 ) -> Trajectory:
     """Run one attempt of one task. Never raises for model/tool failures; they land in the Trajectory."""
     cfg = cfg or RunConfig()
     traj = Trajectory()
     backend = make_backend(spec, stream=cfg.stream)
+    backend.system_prompt = system_prompt
     messages = backend.initial_messages(prompt)
     started = time.monotonic()
 
@@ -586,7 +607,9 @@ def run_agent(  # noqa: C901, PLR0912, PLR0915
                 traj.events[kind] += 1
             if problem:
                 results.append((c.id, f"Error: {problem}. Call the tool again with valid arguments."))
-                record["calls"].append({"name": c.name, "error": problem})
+                record["calls"].append({"id": c.id, "name": c.name, "error": problem})
+                if on_tool_result is not None:
+                    on_tool_result(traj.turns, c, None)
                 continue
             res = execute_tool(ws, c.name, c.args)
             traj.tool_calls_executed += 1
@@ -595,7 +618,9 @@ def run_agent(  # noqa: C901, PLR0912, PLR0915
             elif c.name in MUTATING_TOOLS:
                 traj.edits += 1
             results.append((c.id, res["content"]))
-            record["calls"].append({"name": c.name, "args": _short(c.args), "ok": res["ok"]})
+            record["calls"].append({"id": c.id, "name": c.name, "args": _short(c.args), "ok": res["ok"]})
+            if on_tool_result is not None:
+                on_tool_result(traj.turns, c, res)
             if c.name == "finish":
                 finished = True
                 traj.summary = c.args.get("summary", "")

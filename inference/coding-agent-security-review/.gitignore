@@ -1,0 +1,12 @@
+__pycache__/
+pr42-audit/
+pr42-negative-tests/
+PR42-task7-live/
+*.patch
+*.log
+**/session.json
+**/tool-calls.jsonl
+**/session-calls.json
+**/results.json
+.env*
+.venv/
